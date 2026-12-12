@@ -11,5 +11,4 @@ KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，
 本包仅调整扩展清单中的显示名称和对应翻译，保留 1.4.2 版的程序、权限和署名。部分内置界面可能仍显示「点歌台」。仓库不含源码。
 
 ## 致谢
-
-感谢 [FLYZM2020/KoiROSE-Media-Station](https://github.com/FLYZM2020/KoiROSE-Media-Station) 的维护工作，感谢 [KoiROSE-Open-Source/KoiROSE-Media-Station](https://github.com/KoiROSE-Open-Source/KoiROSE-Media-Station) 的开发者和贡献者，也感谢铭开源 [IIROSE-MEDIA-WEB](https://github.com/jingming295/IIROSE-MEDIA-WEB)。
+感谢 [KoiROSE-Open-Source/KoiROSE-Media-Station](https://github.com/KoiROSE-Open-Source/KoiROSE-Media-Station) 的开发者和贡献者，也感谢铭开源 [IIROSE-MEDIA-WEB](https://github.com/jingming295/IIROSE-MEDIA-WEB)。
