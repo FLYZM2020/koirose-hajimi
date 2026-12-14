@@ -131,6 +131,106 @@ void main() {
     auth.dispose();
   });
 
+  testWidgets('QQ 音频超时后给 MV 独立时间，迟到音频不补点', (tester) async {
+    final lateLink = Completer<NetResponse>();
+    final ok = NetResponse(
+        status: 200,
+        headers: const {},
+        text: jsonEncode({
+          'music.vkey.GetVkey': {
+            'data': {
+              'midurlinfo': [
+                {'purl': 'ok.mp3?vkey=test'}
+              ]
+            }
+          }
+        }));
+    final video = Completer<NetResponse>();
+    var mvAttempts = 0;
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (body.toString().contains('GetMvUrls')) {
+        mvAttempts++;
+        return video.future;
+      }
+      if (body.toString().contains('slow')) return lateLink.future;
+      return ok;
+    });
+    final host = FakeRoseHost(net: net);
+    host.media.batchDelayOverride = Duration.zero;
+    final auth = QqAuthStore(storage: host.storage, net: net, ui: host.ui)
+      ..load();
+    final qq = QqMusicSource(
+        net: net,
+        storage: host.storage,
+        authStore: auth,
+        includeLyricsProvider: () => false);
+    final ne = NeteaseSource(api: NeteaseApi(net: net, crypto: host.crypto));
+    final bili =
+        BilibiliSource(api: BilibiliApi(net: net, crypto: host.crypto));
+    final history = HistoryStore(storage: host.storage);
+    final service = RequestService(
+        host: host, netease: ne, bilibili: bili, qq: qq, historyStore: history);
+    final batch = BatchService(
+        host: host,
+        netease: ne,
+        bilibili: bili,
+        qq: qq,
+        requestService: service,
+        historyStore: history,
+        intervalSecProvider: () => 1);
+    await batch.startBatch(
+        collectionKey: 'qq:test',
+        collectionTitle: 'Test',
+        allPlayableSelected: true,
+        selectedTracks: [
+          for (final id in ['slow', 'ok'])
+            MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.song,
+                mediaId: id,
+                title: id,
+                author: '',
+                extra: {'mediaMid': id, if (id == 'slow') 'mvVid': 'video1'})
+        ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2999));
+    expect(host.media.requested, isEmpty);
+    expect(batch.activeTask?.skipped, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(mvAttempts, 1);
+    expect(host.media.requested, isEmpty);
+    lateLink.complete(ok);
+    await tester.pump(const Duration(milliseconds: 2999));
+    expect(host.media.requested, isEmpty);
+    expect(batch.activeTask?.skipped, 0);
+    video.complete(NetResponse(
+        status: 200,
+        headers: const {},
+        text: jsonEncode({
+          'req_0': {
+            'data': {
+              'video1': {
+                'mp4': [
+                  {
+                    'code': 0,
+                    'url': ['https://example.org/play.mp4']
+                  }
+                ]
+              }
+            }
+          }
+        })));
+    await tester.pump();
+    expect(host.media.requested.map((r) => r.title), ['slow', 'ok']);
+    expect(host.media.requested.first.isVideo, true);
+    expect(mvAttempts, 1);
+    expect(batch.activeTask?.skipped, 0);
+    batch.dispose();
+    service.dispose();
+    history.dispose();
+    auth.dispose();
+  });
+
   group('M2-02 批量点播服务、去重、洗牌、停止与后台持久进度', () {
     test('批量间隔取自设置并限制在 1-10 秒，跳过无版权曲目并记录全部已发送项', () async {
       final host = _makeNeteaseHost();

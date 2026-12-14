@@ -39,7 +39,7 @@ class MediaStationPlugin implements RosePlugin {
   PluginManifest get manifest => const PluginManifest(
         id: 'imw.media-station',
         name: '点歌台',
-        version: '1.4.5',
+        version: '1.4.6',
         api: '^1.0.0',
       );
 

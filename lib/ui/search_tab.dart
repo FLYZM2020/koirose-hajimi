@@ -184,6 +184,7 @@ class _SearchTabState extends State<SearchTab> {
             ? const <List<String>>[
                 <String>[MediaItemKind.song, '单曲'],
                 <String>[MediaItemKind.playlist, '歌单'],
+                <String>[MediaItemKind.mv, 'MV'],
               ]
             : const <List<String>>[
                 <String>[MediaItemKind.song, '单曲'],

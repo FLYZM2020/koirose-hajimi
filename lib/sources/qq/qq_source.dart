@@ -21,7 +21,8 @@ class _QqQualitySpec {
   final int bitRate;
 
   String buildSingleFilename(String mediaMid) => '$prefix$mediaMid.$ext';
-  String buildDoubleFilename(String mediaMid) => '$prefix$mediaMid$mediaMid.$ext';
+  String buildDoubleFilename(String mediaMid) =>
+      '$prefix$mediaMid$mediaMid.$ext';
 }
 
 /// QQ 音乐数据源（实现统一 [MediaSource] 接口，原生接入点歌台搜索、歌单、收藏、批量与链接识别）。
@@ -114,13 +115,15 @@ class QqMusicSource implements MediaSource {
     if (kind == MediaItemKind.playlist) {
       return _searchPlaylists(clean, batch: batch, limit: 20);
     }
-    return _searchSongs(clean, batch: batch, limit: pageSize);
+    return _searchSongs(clean,
+        batch: batch, limit: pageSize, mv: kind == MediaItemKind.mv);
   }
 
   Future<MediaSearchPage> _searchSongs(
     String keyword, {
     required int batch,
     required int limit,
+    required bool mv,
   }) async {
     try {
       final payload = <String, Object?>{
@@ -130,7 +133,7 @@ class QqMusicSource implements MediaSource {
           'method': 'DoSearchForQQMusicDesktop',
           'param': <String, Object?>{
             'query': keyword,
-            'search_type': 0,
+            'search_type': mv ? 4 : 0,
             'num_per_page': limit,
             'page_num': batch,
             'remoteplace': 'txt.newclient.top',
@@ -150,6 +153,19 @@ class QqMusicSource implements MediaSource {
       final data = _asMap(svc?['data']);
       final meta = _asMap(data?['meta']);
       final body = _asMap(data?['body']);
+      if (mv) {
+        if (data == null || _toInt(svc?['code']) != 0)
+          throw Exception('QQ 音乐 MV 搜索失败，请稍后重试');
+        final section = body?['mv'] ?? body?['item_mv'];
+        final rows = section is List ? section : _asMap(section)?['list'];
+        final items = rows is List ? _parseMvs(rows) : <MediaItem>[];
+        final total = _toInt(meta?['sum']);
+        return MediaSearchPage(
+            items: items,
+            batch: batch,
+            totalCount: total > items.length ? total : items.length,
+            hasMore: items.isNotEmpty && _toInt(meta?['nextpage']) > 0);
+      }
       final songObj = _asMap(body?['song']);
       final list = songObj?['list'];
       if (list is List && list.isNotEmpty) {
@@ -163,7 +179,9 @@ class QqMusicSource implements MediaSource {
           hasMore: nextPage > 0,
         );
       }
-    } catch (_) {}
+    } catch (_) {
+      if (mv) rethrow;
+    }
 
     // 备用旧 CGI 搜歌
     final uri = Uri.parse(
@@ -392,8 +410,8 @@ class QqMusicSource implements MediaSource {
                 title: title,
                 author: _cleanHtml('${item['nickname'] ?? ''}'),
                 coverUrl: normalizeHttpsUrl('${item['logo'] ?? ''}'),
-                websiteUrl:
-                    Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
+                websiteUrl: Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid')
+                    .toString(),
                 trackCount: _toInt(item['songnum']),
               ),
             );
@@ -448,8 +466,7 @@ class QqMusicSource implements MediaSource {
     }
     final dirinfo = _asMap(data['dirinfo']);
     final songlist = data['songlist'];
-    final tracks =
-        songlist is List ? _parseSongList(songlist) : <MediaItem>[];
+    final tracks = songlist is List ? _parseSongList(songlist) : <MediaItem>[];
     final creatorMap = _asMap(dirinfo?['creator']);
     final title = _cleanHtml('${dirinfo?['title'] ?? 'QQ 音乐歌单 $playlistId'}');
     final cover = normalizeHttpsUrl('${dirinfo?['picurl'] ?? ''}');
@@ -515,12 +532,182 @@ class QqMusicSource implements MediaSource {
     return playlistDetail(item.mediaId);
   }
 
+  static String _vid(Object? value) {
+    if (value is! String) return '';
+    final id = value.trim();
+    return RegExp(r'^[a-zA-Z0-9_-]{5,64}$').hasMatch(id) ? id : '';
+  }
+
+  static String _mvPage(String vid) => 'https://y.qq.com/n/ryqq/mv/$vid';
+
+  static List<MediaItem> _parseMvs(List rawList) {
+    final items = <MediaItem>[];
+    final seen = <String>{};
+    for (final entry in rawList) {
+      final raw = _asMap(entry);
+      if (raw == null) continue;
+      final vid = _vid(raw['v_id'] ?? raw['vid']);
+      final title = _cleanHtml(
+          (raw['mv_name'] ?? raw['title'] ?? raw['name'] ?? '').toString());
+      if (vid.isEmpty || title.isEmpty || !seen.add(vid)) continue;
+      var author = _cleanHtml(
+          (raw['singer_name'] ?? raw['singerName'] ?? raw['singername'] ?? '')
+              .toString());
+      if (author.isEmpty)
+        author = _cleanHtml((raw['uploader_nick'] ?? '').toString());
+      final duration = _toInt(raw['duration']);
+      items.add(MediaItem(
+        source: MediaSourceId.qq,
+        kind: MediaItemKind.mv,
+        mediaId: vid,
+        title: title,
+        author: author,
+        isVideo: true,
+        coverUrl: normalizeHttpsUrl(
+            (raw['mv_pic_url'] ?? raw['pic'] ?? '').toString()),
+        websiteUrl: _mvPage(vid),
+        durationSec: duration > 0 ? duration : null,
+      ));
+    }
+    return items;
+  }
+
+  // Re-resolve on each play. The CDN query string expires.
+  Future<MediaRequest> _resolveMv(
+      MediaItem item, String vid, bool announce) async {
+    if (_vid(vid).isEmpty) throw const QqLinkUnavailable('QQ 音乐 MV 标识无效');
+    final session = _session;
+    final payload = <String, Object?>{
+      'comm': _pcComm(session),
+      'req_0': {
+        'module': 'music.stream.MvUrlProxy',
+        'method': 'GetMvUrls',
+        'param': {
+          'vids': [vid],
+          'request_type': 10003,
+          'guid': _guid,
+          'videoformat': 1,
+          'format': 265,
+          'dolby': 1,
+          'use_new_domain': 1,
+          'use_ipv6': 1,
+        },
+      },
+    };
+    try {
+      final resp = await net.post(
+          Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+          headers: _pcHeaders(session, attachCookie: true),
+          body: jsonEncode(payload),
+          timeout: const Duration(seconds: 8));
+      final root = _tryDecodeMap(resp.text);
+      final block = _asMap(root?['req_0']);
+      final streams = _asMap(_asMap(block?['data'])?[vid]);
+      final mp4 = streams?['mp4'];
+      if (resp.status != 200 ||
+          _toInt(root?['code']) != 0 ||
+          _toInt(block?['code']) != 0 ||
+          mp4 is! List) {
+        throw const QqLinkUnavailable('未获取到 QQ 音乐 MV 播放信息');
+      }
+      String best = '';
+      int quality = -1;
+      for (final entry in mp4) {
+        final stream = _asMap(entry);
+        if (stream == null || _toInt(stream['code']) != 0) continue;
+        final level = _toInt(stream['filetype']);
+        if (level <= quality) continue;
+        for (final field in ['url', 'comm_url', 'freeflow_url']) {
+          final urls = stream[field];
+          if (urls is! List) continue;
+          for (final value in urls) {
+            if (value is! String || _isTrialUrl(value)) continue;
+            final uri = Uri.tryParse(value);
+            if (uri == null ||
+                uri.host.isEmpty ||
+                uri.userInfo.isNotEmpty ||
+                (uri.scheme != 'https' && uri.scheme != 'http')) continue;
+            best = value;
+            quality = level;
+            break;
+          }
+          if (quality == level) break;
+        }
+      }
+      if (best.isEmpty)
+        throw const QqLinkUnavailable('QQ 音乐 MV 暂无可播放视频，请检查账号权限或地区限制');
+      final duration = _toInt(streams?['duration']);
+      return MediaRequest(
+        url: best,
+        title: item.title,
+        artist: item.author,
+        coverUrl: item.coverUrl,
+        durationSec:
+            (duration > 0 ? duration : (item.durationSec ?? 240)).toDouble(),
+        originUrl: _mvPage(vid),
+        platform: MediaPlatform.video,
+        isVideo: true,
+        announce: announce,
+      );
+    } on QqLinkUnavailable {
+      rethrow;
+    } catch (_) {
+      throw const QqLinkUnavailable('QQ 音乐 MV 请求失败');
+    }
+  }
+
   @override
   Future<MediaRequest> resolve(
     MediaItem item, {
     bool announce = true,
+    Duration? linkBudget,
+    bool Function()? cancelled,
+  }) async {
+    // Keep the two deadlines independent. A late audio response can neither
+    // submit a request nor start a second MV lookup.
+    final video =
+        item.kind == MediaItemKind.mv || item.kind == MediaItemKind.video;
+    var vid = video ? _vid(item.mediaId) : _vid(item.extra['mvVid']);
+    bool stopped() => cancelled != null && cancelled();
+    if (!video && !(vid.isNotEmpty && item.extra['mvOnly'] == true)) {
+      var expired = false;
+      var ready = false;
+      final audio = _resolveAudio(item,
+          announce: announce,
+          onVideo: (String id) {
+            if (!expired) vid = id;
+          },
+          onLinkReady: linkBudget == null
+              ? null
+              : () {
+                  ready = true;
+                },
+          expired: () => expired || stopped());
+      try {
+        if (linkBudget == null) return await audio;
+        return await audio.timeout(linkBudget, onTimeout: () {
+          if (ready) return audio;
+          expired = true;
+          throw const QqLinkUnavailable('3 秒内未获取到直链');
+        });
+      } on QqLinkUnavailable {
+        if (vid.isEmpty || stopped()) rethrow;
+      }
+    }
+    if (stopped()) throw const QqLinkUnavailable('已停止点播');
+    final mv = _resolveMv(item, vid, announce);
+    if (linkBudget == null) return mv;
+    return mv.timeout(linkBudget, onTimeout: () {
+      throw const QqLinkUnavailable('MV 直链获取超时');
+    });
+  }
+
+  Future<MediaRequest> _resolveAudio(
+    MediaItem item, {
+    required bool announce,
+    required void Function(String) onVideo,
     void Function()? onLinkReady,
-    bool Function()? expired,
+    required bool Function() expired,
   }) async {
     var effectiveExtra = item.extra;
     var mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
@@ -534,6 +721,12 @@ class QqMusicSource implements MediaSource {
         }
       } catch (_) {}
     }
+    final vid = _vid(effectiveExtra['mvVid'] ?? item.extra['mvVid']);
+    if (expired()) throw const QqLinkUnavailable('解析超时');
+    if (vid.isNotEmpty) onVideo(vid);
+    if (vid.isNotEmpty && effectiveExtra['mvOnly'] == true) {
+      throw const QqLinkUnavailable('仅提供 MV');
+    }
     final resolvedMid = mediaMid.isNotEmpty ? mediaMid : item.mediaId;
     final chain = _filterAvailableQualities(
       _qualityFallbackChain(_preferredQuality),
@@ -545,7 +738,7 @@ class QqMusicSource implements MediaSource {
     var onlyTrial = false;
     for (var i = 0; i < chain.length; i++) {
       final spec = chain[i];
-      if (expired != null && expired()) throw const QqLinkUnavailable('解析超时');
+      if (expired()) throw const QqLinkUnavailable('解析超时');
       final url = await _requestVkeyUrl(
         expired: expired,
         songMid: item.mediaId,
@@ -564,19 +757,23 @@ class QqMusicSource implements MediaSource {
     }
 
     if (resolvedUrl == null || resolvedSpec == null) {
+      if (expired()) throw const QqLinkUnavailable('解析超时');
       final hint = onlyTrial || (item.fee > 0 && !authStore.isLoggedIn)
           ? '该 QQ 音乐曲目需要 VIP 权限（当前仅返回试听片段或无权限），请确认已登录有效会员账号'
           : '未获取到该 QQ 音乐曲目的可播放直链';
       throw QqLinkUnavailable(hint);
     }
 
-    if (expired != null && expired()) throw const QqLinkUnavailable('解析超时');
+    if (expired()) throw const QqLinkUnavailable('解析超时');
     if (onLinkReady != null) onLinkReady();
     String? lyrics;
     if (_includeLyrics) {
       final songId = _toInt(effectiveExtra['songId']);
       final pending = _fetchLyrics(songMid: item.mediaId, songId: songId);
-      lyrics = onLinkReady == null ? await pending : await pending.timeout(const Duration(seconds: 2), onTimeout: () => null);
+      lyrics = onLinkReady == null
+          ? await pending
+          : await pending.timeout(const Duration(seconds: 2),
+              onTimeout: () => null);
     }
 
     return MediaRequest(
@@ -922,6 +1119,15 @@ class QqMusicSource implements MediaSource {
     if (title.isEmpty) return null;
 
     final fileMap = _asMap(raw['file']);
+    final vid = _vid(_asMap(raw['mv'])?['vid'] ?? raw['vid'] ?? raw['mvvid']);
+    final mvOnly = vid.isNotEmpty &&
+        fileMap != null &&
+        fileMap.containsKey('size_128mp3') &&
+        fileMap.containsKey('size_320mp3') &&
+        _toInt(fileMap['size_128mp3']) == 0 &&
+        _toInt(fileMap['size_320mp3']) == 0 &&
+        _toInt(fileMap['size_flac']) == 0 &&
+        _toInt(fileMap['size_96aac']) == 0;
     final mediaMid =
         '${fileMap?['media_mid'] ?? raw['strMediaMid'] ?? mid}'.trim();
 
@@ -963,6 +1169,8 @@ class QqMusicSource implements MediaSource {
       durationSec: interval > 0 ? interval : null,
       fee: payPlay > 0 ? 1 : 0,
       extra: <String, Object?>{
+        if (vid.isNotEmpty) 'mvVid': vid,
+        if (mvOnly) 'mvOnly': true,
         'mediaMid': mediaMid.isEmpty ? mid : mediaMid,
         'songId': songId,
         if (fileMap != null) 'sizeFlac': _toInt(fileMap['size_flac']),

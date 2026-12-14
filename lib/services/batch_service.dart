@@ -353,7 +353,8 @@ class BatchService extends ChangeNotifier {
           _updateActive(phase: BatchPhase.running);
         }
         try {
-          final req = await _resolveTrack(track, announce: itemAnnounce);
+          final req = await _resolveTrack(track,
+              announce: itemAnnounce, cancelled: cancelled);
           if (cancelled()) return null;
           requestService.rememberSelfRequest(req);
           _recordHistoryAsync(track, req);
@@ -492,34 +493,35 @@ class BatchService extends ChangeNotifier {
   Future<MediaRequest> _resolveTrack(
     MediaItem track, {
     required bool announce,
+    required bool Function() cancelled,
   }) async {
+    if (track.source == MediaSourceId.qq && qq != null) {
+      return qq!.resolve(track,
+          announce: announce,
+          cancelled: cancelled,
+          linkBudget: const Duration(seconds: 3));
+    }
     bool ready = false;
-    bool expired = false;
     void linkReady() {
       ready = true;
     }
 
-    final pending = _resolveSource(track, announce, linkReady, () => expired);
+    final pending = _resolveSource(track, announce, linkReady);
     return pending.timeout(const Duration(seconds: 3), onTimeout: () {
       // Optional lyrics must not cause a playable track to be skipped.
       if (ready) return pending;
-      expired = true;
       throw const _LinkTimeout();
     });
   }
 
-  Future<MediaRequest> _resolveSource(MediaItem track, bool announce,
-      void Function() linkReady, bool Function() expired) async {
+  Future<MediaRequest> _resolveSource(
+      MediaItem track, bool announce, void Function() linkReady) async {
     if (track.source == MediaSourceId.netease) {
       return await netease.resolve(track,
           announce: announce, onLinkReady: linkReady);
     }
     if (track.source == MediaSourceId.bilibili) {
       return await bilibili.resolve(track, announce: announce);
-    }
-    if (track.source == MediaSourceId.qq && qq != null) {
-      return await qq!.resolve(track,
-          announce: announce, onLinkReady: linkReady, expired: expired);
     }
     if (track.directUrl != null && track.directUrl!.isNotEmpty) {
       return MediaRequest(
