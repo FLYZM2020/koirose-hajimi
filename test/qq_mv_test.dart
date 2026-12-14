@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'qq_header.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_station/model/media_item.dart';
@@ -12,17 +14,70 @@ void main() {
   const vid = 'w0026q7f01a';
   var audio = 0, videos = 0;
   bool slowVideo = false;
+  bool audioOnly = false, badAudio = false, silent = false;
+  final probed = <String>[];
   final extraStreams = <Map<String, Object?>>[];
   bool blocked = false, playable = false;
   setUp(() {
     audio = videos = 0;
     slowVideo = false;
+    audioOnly = badAudio = silent = false;
+    probed.clear();
     extraStreams.clear();
     blocked = playable = false;
     NetResponse response(Map data) =>
         NetResponse(status: 200, headers: const {}, text: jsonEncode(data));
     final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        probed.add(url.path);
+        if (headers?.containsKey('cookie') == true || headers?['Range'] == null)
+          throw StateError('unexpected headers');
+        if (url.path.endsWith('.mp3'))
+          return NetResponse(
+              status: 200,
+              headers: const {},
+              bytes: Uint8List.fromList((badAudio
+                      ? '<html>access denied</html>'
+                      : 'ID3abcdefghijklmno')
+                  .codeUnits));
+        return NetResponse(
+            status: 206,
+            headers: const {},
+            bytes: mvHeader(sound: !silent && url.path != '/silent.mp4'));
+      }
       final payload = jsonDecode(body as String) as Map;
+      if (payload['req_0']?['method'] == 'CgiGetTrackInfo') {
+        return response({
+          'req_0': {
+            'data': {
+              'tracks': [
+                {
+                  'name': '现场',
+                  'mid': 'night',
+                  'mv': {'vid': vid}
+                }
+              ]
+            }
+          }
+        });
+      }
+      if (payload['req_0']?['method'] == 'uniform_get_Dissinfo') {
+        return response({
+          'req_0': {
+            'data': {
+              'songlist': [
+                {
+                  'mid': 'night',
+                  'name': '揪心的玩笑与漫长的白日梦 (2024最美的夜跨年晚会现场)',
+                  'mv': {'vid': '', 'v_id': vid},
+                  'interval': 341,
+                  'file': {'size_128mp3': 0, 'size_320mp3': 0}
+                }
+              ]
+            }
+          }
+        });
+      }
       const search = 'music.search.SearchCgiService';
       if (payload.containsKey(search)) {
         final mv = payload[search]['param']['search_type'] == 4;
@@ -73,7 +128,9 @@ void main() {
                   {
                     'filetype': 40,
                     'code': 1000,
-                    'url': ['https://example.org/unavailable.mp4']
+                    'url': [
+                      'https://v19.stream.tencentmusic.com/unavailable.mp4'
+                    ]
                   },
                   if (!blocked)
                     {
@@ -89,7 +146,7 @@ void main() {
                     {
                       'filetype': 10,
                       'code': 0,
-                      'url': ['https://example.org/low.mp4']
+                      'url': ['https://v19.stream.tencentmusic.com/low.mp4']
                     }
                 ]
               }
@@ -118,6 +175,7 @@ void main() {
         net: net,
         storage: storage,
         authStore: auth,
+        mvAudioProvider: () => audioOnly,
         includeLyricsProvider: () => false);
   });
   const song = MediaItem(
@@ -149,7 +207,7 @@ void main() {
         'filetype': 60,
         'format': 265,
         'code': 0,
-        'url': ['https://example.org/hevc.mp4']
+        'url': ['https://v19.stream.tencentmusic.com/hevc.mp4']
       },
       {
         'filetype': 40,
@@ -177,10 +235,56 @@ void main() {
         'filetype': 30,
         'format': 264,
         'code': 0,
-        'url': ['https://example.org/direct.mp4']
+        'url': ['https://v19.stream.tencentmusic.com/direct.mp4']
       },
     ]);
-    expect((await source.resolve(song)).url, 'https://example.org/direct.mp4');
+    expect((await source.resolve(song)).url,
+        'https://v19.stream.tencentmusic.com/direct.mp4');
+  });
+  test('我的歌单的 MV 单曲使用音乐播放器，MV 搜索保持视频', () async {
+    audioOnly = true;
+    final playlist = await source.playlistDetail('12345');
+    final req = await source.resolve(playlist.tracks.single);
+    expect(req.platform, MediaPlatform.music);
+    expect(req.isVideo, false);
+    expect(audio, 0);
+    expect(probed, ['/test.mp4']);
+    final result = await source.search('歌名', kind: MediaItemKind.mv);
+    expect((await source.resolve(result.items.single)).isVideo, true);
+  });
+  test('音频链接实际是错误页时转 MV，无声视频换下一档', () async {
+    playable = badAudio = audioOnly = true;
+    extraStreams.add({
+      'filetype': 40,
+      'format': 264,
+      'code': 0,
+      'url': ['https://v19.stream.tencentmusic.com/silent.mp4']
+    });
+    final req = await source.resolve(song);
+    expect(req.url, contains('test.mp4'));
+    expect(
+        probed, containsAllInOrder(['/song.mp3', '/silent.mp4', '/test.mp4']));
+    expect(req.isVideo, false);
+  });
+  test('所有视频无音轨时不提交，mdat 中的 soun 不当音轨', () async {
+    silent = true;
+    await expectLater(
+        source.resolve(song),
+        throwsA(isA<QqLinkUnavailable>()
+            .having((e) => e.message, 'reason', contains('音轨'))));
+  });
+  test('只有歌单 MID 时从曲目详情补齐关联 MV', () async {
+    audioOnly = true;
+    final req = await source.resolve(const MediaItem(
+        source: MediaSourceId.qq,
+        kind: MediaItemKind.song,
+        mediaId: 'night',
+        title: '现场',
+        author: '歌手',
+        extra: {'mediaMid': 'night', 'lookupMv': true}));
+    expect(req.originUrl, contains(vid));
+    expect(audio, 0);
+    expect(videos, 1);
   });
   test('仅 MV 的单曲无需等待音频', () async {
     final item =

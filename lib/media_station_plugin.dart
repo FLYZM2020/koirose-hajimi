@@ -39,7 +39,7 @@ class MediaStationPlugin implements RosePlugin {
   PluginManifest get manifest => const PluginManifest(
         id: 'imw.media-station',
         name: '点歌台',
-        version: '1.4.7',
+        version: '1.4.8',
         api: '^1.0.0',
       );
 
@@ -122,6 +122,8 @@ class MediaStationPlugin implements RosePlugin {
       net: ctx.host.net,
       storage: ctx.host.storage,
       authStore: qqAuth,
+      mvAudioProvider: () => ctx.host.device.platform == 'android' &&
+          _readBoolSetting(ctx.settings, 'qqMvAsMusic', true),
       qualityProvider: () =>
           _readStringSetting(ctx.settings, 'qqQuality', '320'),
       includeLyricsProvider: () =>

@@ -21,6 +21,7 @@ import 'package:rose_ext/rose_ext.dart';
 import 'package:media_station/sources/qq/qq_auth.dart';
 import 'package:media_station/sources/qq/qq_source.dart';
 import 'fake_host.dart';
+import 'qq_header.dart';
 
 MediaItem _song(String id, String title, {bool noCopyright = false}) {
   return MediaItem(
@@ -148,6 +149,8 @@ void main() {
     final video = Completer<NetResponse>();
     var mvAttempts = 0;
     final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET')
+        return NetResponse(status: 206, headers: const {}, bytes: mvHeader());
       if (body.toString().contains('GetMvUrls')) {
         mvAttempts++;
         return video.future;
@@ -213,7 +216,7 @@ void main() {
                 'mp4': [
                   {
                     'code': 0,
-                    'url': ['https://example.org/play.mp4']
+                    'url': ['https://v19.stream.tencentmusic.com/play.mp4']
                   }
                 ]
               }
