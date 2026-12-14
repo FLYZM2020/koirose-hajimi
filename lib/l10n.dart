@@ -484,7 +484,7 @@ class MediaStationL10n {
     '这张歌单正在点播中': '這張歌單正在點播中',
     '已有批量任务正在进行，请先停止': '已有批次任務正在進行，請先停止',
     '当前无法点播': '目前無法點播',
-    '已跳过 {count} 首无版权曲目': '已跳過 {count} 首無版權曲目',
+    '已跳过 {count} 首曲目': '已跳過 {count} 首曲目',
     '不支持的数据源：{source}': '不支援的資料來源：{source}',
     '已点播《{title}》': '已點播《{title}》',
 
@@ -851,7 +851,7 @@ class MediaStationL10n {
     '已有批量任务正在进行，请先停止':
         'Another batch task is already running; please stop it first',
     '当前无法点播': 'Cannot request media right now',
-    '已跳过 {count} 首无版权曲目': 'Skipped {count} unavailable tracks',
+    '已跳过 {count} 首曲目': 'Skipped {count} unavailable tracks',
     '不支持的数据源：{source}': 'Unsupported media source: {source}',
     '已点播《{title}》': 'Requested "{title}"',
 

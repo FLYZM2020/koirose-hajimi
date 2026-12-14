@@ -18,6 +18,8 @@ import 'package:media_station/sources/netease/netease_source.dart';
 import 'package:media_station/ui/media_station_dialog.dart';
 import 'package:rose_ext/rose_ext.dart';
 
+import 'package:media_station/sources/qq/qq_auth.dart';
+import 'package:media_station/sources/qq/qq_source.dart';
 import 'fake_host.dart';
 
 MediaItem _song(String id, String title, {bool noCopyright = false}) {
@@ -55,6 +57,80 @@ FakeRoseHost _makeNeteaseHost() {
 }
 
 void main() {
+  testWidgets('QQ 批量直链等待 3 秒，超时及无链接均跳过，迟到不补点', (tester) async {
+    final lateLink = Completer<NetResponse>();
+    final ok = NetResponse(
+        status: 200,
+        headers: const {},
+        text: jsonEncode({
+          'music.vkey.GetVkey': {
+            'data': {
+              'midurlinfo': [
+                {'purl': 'ok.mp3?vkey=test'}
+              ]
+            }
+          }
+        }));
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (body.toString().contains('slow')) return lateLink.future;
+      if (body.toString().contains('blocked'))
+        return NetResponse(status: 200, headers: const {}, text: '{}');
+      return ok;
+    });
+    final host = FakeRoseHost(net: net);
+    host.media.batchDelayOverride = Duration.zero;
+    final auth = QqAuthStore(storage: host.storage, net: net, ui: host.ui)
+      ..load();
+    final qq = QqMusicSource(
+        net: net,
+        storage: host.storage,
+        authStore: auth,
+        includeLyricsProvider: () => false);
+    final ne = NeteaseSource(api: NeteaseApi(net: net, crypto: host.crypto));
+    final bili =
+        BilibiliSource(api: BilibiliApi(net: net, crypto: host.crypto));
+    final history = HistoryStore(storage: host.storage);
+    final service = RequestService(
+        host: host, netease: ne, bilibili: bili, qq: qq, historyStore: history);
+    final batch = BatchService(
+        host: host,
+        netease: ne,
+        bilibili: bili,
+        qq: qq,
+        requestService: service,
+        historyStore: history,
+        intervalSecProvider: () => 1);
+    await batch.startBatch(
+        collectionKey: 'qq:test',
+        collectionTitle: 'Test',
+        allPlayableSelected: true,
+        selectedTracks: [
+          for (final id in ['slow', 'blocked', 'ok'])
+            MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.song,
+                mediaId: id,
+                title: id,
+                author: '',
+                extra: {'mediaMid': id})
+        ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2999));
+    expect(host.media.requested, isEmpty);
+    expect(batch.activeTask?.skipped, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(host.ui.toasts, contains('《slow》3 秒内未获取到直链，已跳过'));
+    expect(batch.activeTask?.skipped, 2);
+    expect(host.media.requested.map((r) => r.title), ['ok']);
+    lateLink.complete(ok);
+    await tester.pump();
+    expect(host.media.requested.length, 1);
+    batch.dispose();
+    service.dispose();
+    history.dispose();
+    auth.dispose();
+  });
+
   group('M2-02 批量点播服务、去重、洗牌、停止与后台持久进度', () {
     test('批量间隔取自设置并限制在 1-10 秒，跳过无版权曲目并记录全部已发送项', () async {
       final host = _makeNeteaseHost();
@@ -283,7 +359,8 @@ void main() {
       );
       expect(ok, isTrue);
       expect(batch.activeTask, isNull);
-      expect(host.media.requested.map((r) => r.title).toList(), <String>['唯一一首']);
+      expect(
+          host.media.requested.map((r) => r.title).toList(), <String>['唯一一首']);
       expect(host.ui.toasts, contains('已点播《唯一一首》'));
 
       batch.dispose();

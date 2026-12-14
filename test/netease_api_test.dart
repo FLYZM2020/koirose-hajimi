@@ -97,7 +97,8 @@ void main() {
       var idx = 0;
       final queuedNet = FakeNetHost((method, url, headers, body, timeout) async {
         expect(headers?['Referer'], 'https://music.163.com/');
-        expect(headers?.containsKey('Cookie'), isFalse);
+        // Anonymous requests include only client metadata, never account credentials.
+        expect(headers?['Cookie'], 'os=pc; appver=3.0.18.203152');
         expect(timeout, const Duration(seconds: 5));
         return NetResponse(
           status: 200,

@@ -132,6 +132,7 @@ class BatchService extends ChangeNotifier {
   BatchTaskState? _active;
   MediaBatchHandle? _handle;
   StreamSubscription<int>? _progressSub;
+  int _generation = 0;
   bool _stopRequested = false;
   bool _disposed = false;
 
@@ -303,6 +304,9 @@ class BatchService extends ChangeNotifier {
       allPlayableSelected: allPlayableSelected,
     );
 
+    final generation = ++_generation;
+    bool cancelled() =>
+        _stopRequested || _disposed || generation != _generation;
     _stopRequested = false;
     _active = BatchTaskState(
       collectionKey: collectionKey,
@@ -337,7 +341,7 @@ class BatchService extends ChangeNotifier {
     final handle = host.media.requestBatch(
       queue.length,
       (int index) async {
-        if (_stopRequested || _disposed) return null;
+        if (cancelled()) return null;
         if (index < 0 || index >= queue.length) return null;
         final track = queue[index];
         if (track.noCopyright) {
@@ -350,11 +354,19 @@ class BatchService extends ChangeNotifier {
         }
         try {
           final req = await _resolveTrack(track, announce: itemAnnounce);
-          if (_stopRequested || _disposed) return null;
+          if (cancelled()) return null;
           requestService.rememberSelfRequest(req);
           _recordHistoryAsync(track, req);
           return req;
         } catch (e) {
+          if (cancelled()) return null;
+          if (e is _LinkTimeout || e is QqLinkUnavailable) {
+            skippedCount++;
+            _updateActive(skipped: skippedCount);
+            final reason = e is QqLinkUnavailable ? e.message : '3 秒内未获取到直链';
+            host.ui.toast('《${track.title}》$reason，已跳过');
+            return null;
+          }
           if (e is NoCopyrightTrackException ||
               e.toString().contains('无版权') ||
               e.toString().contains('無版權')) {
@@ -441,9 +453,8 @@ class BatchService extends ChangeNotifier {
     }
 
     if (useSummary && finalSent < total) {
-      final shouldSendCorrection = _stopRequested ||
-          err != null ||
-          finalSent == 0;
+      final shouldSendCorrection =
+          _stopRequested || err != null || finalSent == 0;
       if (shouldSendCorrection) {
         try {
           final correction = buildCorrectionMessage(
@@ -471,7 +482,7 @@ class BatchService extends ChangeNotifier {
     if (finalSkipped > 0) {
       host.ui.toast(
         MediaStationL10n.trf(
-          '已跳过 {count} 首无版权曲目',
+          '已跳过 {count} 首曲目',
           <String, String>{'count': '$finalSkipped'},
         ),
       );
@@ -482,14 +493,33 @@ class BatchService extends ChangeNotifier {
     MediaItem track, {
     required bool announce,
   }) async {
+    bool ready = false;
+    bool expired = false;
+    void linkReady() {
+      ready = true;
+    }
+
+    final pending = _resolveSource(track, announce, linkReady, () => expired);
+    return pending.timeout(const Duration(seconds: 3), onTimeout: () {
+      // Optional lyrics must not cause a playable track to be skipped.
+      if (ready) return pending;
+      expired = true;
+      throw const _LinkTimeout();
+    });
+  }
+
+  Future<MediaRequest> _resolveSource(MediaItem track, bool announce,
+      void Function() linkReady, bool Function() expired) async {
     if (track.source == MediaSourceId.netease) {
-      return await netease.resolve(track, announce: announce);
+      return await netease.resolve(track,
+          announce: announce, onLinkReady: linkReady);
     }
     if (track.source == MediaSourceId.bilibili) {
       return await bilibili.resolve(track, announce: announce);
     }
     if (track.source == MediaSourceId.qq && qq != null) {
-      return await qq!.resolve(track, announce: announce);
+      return await qq!.resolve(track,
+          announce: announce, onLinkReady: linkReady, expired: expired);
     }
     if (track.directUrl != null && track.directUrl!.isNotEmpty) {
       return MediaRequest(
@@ -592,4 +622,8 @@ class BatchService extends ChangeNotifier {
     _handle = null;
     super.dispose();
   }
+}
+
+class _LinkTimeout implements Exception {
+  const _LinkTimeout();
 }

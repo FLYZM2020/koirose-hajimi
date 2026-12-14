@@ -519,6 +519,8 @@ class QqMusicSource implements MediaSource {
   Future<MediaRequest> resolve(
     MediaItem item, {
     bool announce = true,
+    void Function()? onLinkReady,
+    bool Function()? expired,
   }) async {
     var effectiveExtra = item.extra;
     var mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
@@ -543,7 +545,9 @@ class QqMusicSource implements MediaSource {
     var onlyTrial = false;
     for (var i = 0; i < chain.length; i++) {
       final spec = chain[i];
+      if (expired != null && expired()) throw const QqLinkUnavailable('解析超时');
       final url = await _requestVkeyUrl(
+        expired: expired,
         songMid: item.mediaId,
         singleFilename: spec.buildSingleFilename(resolvedMid),
         doubleFilename: spec.buildDoubleFilename(resolvedMid),
@@ -563,13 +567,16 @@ class QqMusicSource implements MediaSource {
       final hint = onlyTrial || (item.fee > 0 && !authStore.isLoggedIn)
           ? '该 QQ 音乐曲目需要 VIP 权限（当前仅返回试听片段或无权限），请确认已登录有效会员账号'
           : '未获取到该 QQ 音乐曲目的可播放直链';
-      throw Exception(hint);
+      throw QqLinkUnavailable(hint);
     }
 
+    if (expired != null && expired()) throw const QqLinkUnavailable('解析超时');
+    if (onLinkReady != null) onLinkReady();
     String? lyrics;
     if (_includeLyrics) {
       final songId = _toInt(effectiveExtra['songId']);
-      lyrics = await _fetchLyrics(songMid: item.mediaId, songId: songId);
+      final pending = _fetchLyrics(songMid: item.mediaId, songId: songId);
+      lyrics = onLinkReady == null ? await pending : await pending.timeout(const Duration(seconds: 2), onTimeout: () => null);
     }
 
     return MediaRequest(
@@ -594,6 +601,7 @@ class QqMusicSource implements MediaSource {
     required String songMid,
     required String singleFilename,
     required String doubleFilename,
+    bool Function()? expired,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
@@ -628,6 +636,7 @@ class QqMusicSource implements MediaSource {
       if (url != null && url.isNotEmpty) return url;
     } catch (_) {}
 
+    if (expired != null && expired()) return null;
     // 通道 2：GetEVkey / CgiGetEVkey（单 media_mid，可绕过部分 104003 无直链）
     try {
       final evComm = <String, Object?>{
@@ -666,6 +675,7 @@ class QqMusicSource implements MediaSource {
       if (url != null && url.isNotEmpty) return url;
     } catch (_) {}
 
+    if (expired != null && expired()) return null;
     // 通道 3：vkey.GetVkeyServer / CgiGetVkey（单 media_mid 经典兜底）
     try {
       final payload = <String, Object?>{
@@ -1012,4 +1022,11 @@ class QqMusicSource implements MediaSource {
         .replaceAll('&#39;', "'")
         .trim();
   }
+}
+
+class QqLinkUnavailable implements Exception {
+  const QqLinkUnavailable(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }

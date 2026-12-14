@@ -111,8 +111,8 @@ void main() {
         expect(twMap.containsKey(text), isTrue, reason: 'manifest zh_TW missing: $text');
         expect(enMap.containsKey(text), isTrue, reason: 'manifest en_US missing: $text');
       }
-      expect(twMap['点歌台'], '點歌台');
-      expect(enMap['点歌台'], 'Media Station');
+      expect(twMap['点歌台'], 'Hajimi 點歌台');
+      expect(enMap['点歌台'], 'Hajimi Media Station');
     });
   });
 

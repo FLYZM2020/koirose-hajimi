@@ -649,6 +649,8 @@ final class FakeRoseSettings implements RoseSettings {
 }
 
 final class FakeRoseHost implements RoseHost {
+  @override
+  PrefsHost get prefs => throw StateError("未配置测试偏好");
   FakeRoseHost({
     FakeNetHost? net,
     FakeCryptoHost? crypto,

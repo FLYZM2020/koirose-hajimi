@@ -160,16 +160,18 @@ class NeteaseSource implements MediaSource {
   Future<MediaRequest> resolve(
     MediaItem item, {
     bool announce = true,
+    void Function()? onLinkReady,
   }) async {
     if (item.kind == MediaItemKind.mv) {
       return _resolveMv(item, announce: announce);
     }
-    return _resolveSong(item, announce: announce);
+    return _resolveSong(item, announce: announce, onLinkReady: onLinkReady);
   }
 
   Future<MediaRequest> _resolveSong(
     MediaItem item, {
     required bool announce,
+    void Function()? onLinkReady,
   }) async {
     var effective = item;
     if (effective.noCopyright) {
@@ -185,13 +187,18 @@ class NeteaseSource implements MediaSource {
       throw NoCopyrightTrackException(effective.title);
     }
 
+    final url = buildSongStreamUrl(effective.mediaId, fee: effective.fee);
+    if (onLinkReady != null) onLinkReady();
     final option = _lyricOptionProvider != null
         ? _lyricOptionProvider()
         : LyricOption.both;
     String? mergedLyrics;
     if (option != LyricOption.off) {
       try {
-        final lrc = await api.lyric(effective.mediaId);
+        final pending = api.lyric(effective.mediaId);
+        final lrc = onLinkReady == null
+            ? await pending
+            : await pending.timeout(const Duration(seconds: 2));
         mergedLyrics = NeteaseLyricMerge.merge(
           option: option,
           original: lrc.original,
@@ -202,7 +209,6 @@ class NeteaseSource implements MediaSource {
       }
     }
 
-    final url = buildSongStreamUrl(effective.mediaId, fee: effective.fee);
     final origin = effective.websiteUrl.isNotEmpty
         ? effective.websiteUrl
         : 'https://music.163.com/#/song?id=${effective.mediaId}';
