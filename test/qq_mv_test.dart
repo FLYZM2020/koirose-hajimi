@@ -8,13 +8,16 @@ import 'fake_host.dart';
 
 void main() {
   late QqMusicSource source;
+  late Map mvParams;
   const vid = 'w0026q7f01a';
   var audio = 0, videos = 0;
   bool slowVideo = false;
+  final extraStreams = <Map<String, Object?>>[];
   bool blocked = false, playable = false;
   setUp(() {
     audio = videos = 0;
     slowVideo = false;
+    extraStreams.clear();
     blocked = playable = false;
     NetResponse response(Map data) =>
         NetResponse(status: 200, headers: const {}, text: jsonEncode(data));
@@ -58,14 +61,15 @@ void main() {
       }
       if (payload['req_0']?['method'] == 'GetMvUrls') {
         videos++;
+        mvParams = payload['req_0']['param'] as Map;
         if (slowVideo) await Future<void>.delayed(const Duration(seconds: 4));
-        expect(payload['req_0']['param']['vids'], [vid]);
         return response({
           'req_0': {
             'data': {
               vid: {
                 'duration': 317,
                 'mp4': [
+                  ...extraStreams,
                   {
                     'filetype': 40,
                     'code': 1000,
@@ -74,10 +78,11 @@ void main() {
                   if (!blocked)
                     {
                       'filetype': 30,
+                      'format': 264,
                       'code': 0,
                       'url': [],
                       'freeflow_url': [
-                        'https://v19.stream.tencentmusic.com/test.mp4?key=fixture'
+                        'http://v19.stream.tencentmusic.com/test.mp4?key=fixture'
                       ]
                     },
                   if (!blocked)
@@ -128,12 +133,54 @@ void main() {
     expect(item.title, '晴天');
     expect(item.isVideo, true);
     final req = await source.resolve(item, announce: false);
+    expect(mvParams['format'], 264);
+    expect(mvParams['dolby'], 0);
+    expect(mvParams['vids'], [vid]);
     expect(req.url, 'https://v19.stream.tencentmusic.com/test.mp4?key=fixture');
     expect(req.durationSec, 317);
     expect(req.platform, MediaPlatform.video);
     expect(req.isVideo, true);
     expect(req.announce, false);
     expect(audio, 0);
+  });
+  test('安卓选用带签名的 HTTPS AVC 直链，不按最高档盲选 HEVC', () async {
+    extraStreams.addAll([
+      {
+        'filetype': 60,
+        'format': 265,
+        'code': 0,
+        'url': ['https://example.org/hevc.mp4']
+      },
+      {
+        'filetype': 40,
+        'format': 264,
+        'code': 0,
+        'url': [
+          'http://v19.stream.tencentmusic.com/s.mp4?dis_k=a%2Bb%2F&dis_t=1&x=+'
+        ]
+      },
+    ]);
+    final req = await source.resolve(song);
+    expect(req.url,
+        'https://v19.stream.tencentmusic.com/s.mp4?dis_k=a%2Bb%2F&dis_t=1&x=+');
+    expect(req.isVideo, true);
+  });
+  test('同档普通 HTTPS 地址优先，拒绝受限和非法地址', () async {
+    extraStreams.addAll([
+      {
+        'filetype': 40,
+        'format': 264,
+        'code': 0,
+        'url': ['file:///bad.mp4']
+      },
+      {
+        'filetype': 30,
+        'format': 264,
+        'code': 0,
+        'url': ['https://example.org/direct.mp4']
+      },
+    ]);
+    expect((await source.resolve(song)).url, 'https://example.org/direct.mp4');
   });
   test('仅 MV 的单曲无需等待音频', () async {
     final item =

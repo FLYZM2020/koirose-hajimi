@@ -2,6 +2,10 @@
 
 KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，提供歌曲搜索、歌单浏览、收藏与批量点播。
 
+## 1.4.7 更新内容
+
+QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭杜比格式请求，改善安卓端黑屏、无声的兼容性。播放权限和地区限制仍以 QQ 音乐返回的结果为准。
+
 ## 1.4.6 更新内容
 
 在 QQ 音乐中选择「MV」即可搜索并点播视频。单曲优先播放音频。仅有 MV 时直接尝试视频，音频不可用时只尝试 QQ 音乐为该歌曲提供的关联 MV。能否播放取决于账号权限、地区和视频源。
@@ -14,7 +18,7 @@ KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.6](https://github.com/FLYZM2020/koirose-hajimi/raw/refs/heads/main/Hajimi-1.4.6.rosex)，在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.7](https://github.com/FLYZM2020/koirose-hajimi/raw/refs/heads/main/Hajimi-1.4.7.rosex)，在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 
@@ -25,7 +29,7 @@ KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，
 仓库根目录已包含完整插件源码（`lib/`、`test/`、`manifest.json`、`pubspec.yaml`），可使用 [KoiROSE](https://github.com/KoiROSE-Open-Source/KoiROSE) 工具链直接离线编译：
 
 ```bash
-dart /path/to/KoiROSE/tool/rosex.dart build . -o Hajimi-1.4.6.rosex
+dart /path/to/KoiROSE/tool/rosex.dart build . -o Hajimi-1.4.7.rosex
 ```
 
 ## 致谢

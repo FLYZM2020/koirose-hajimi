@@ -587,8 +587,9 @@ class QqMusicSource implements MediaSource {
           'request_type': 10003,
           'guid': _guid,
           'videoformat': 1,
-          'format': 265,
-          'dolby': 1,
+          // Android-compatible MP4 rather than HEVC/Dolby variants.
+          'format': 264,
+          'dolby': 0,
           'use_new_domain': 1,
           'use_ipv6': 1,
         },
@@ -611,31 +612,49 @@ class QqMusicSource implements MediaSource {
         throw const QqLinkUnavailable('未获取到 QQ 音乐 MV 播放信息');
       }
       String best = '';
-      int quality = -1;
+      int bestRank = -1;
+      bool restricted = false;
       for (final entry in mp4) {
         final stream = _asMap(entry);
-        if (stream == null || _toInt(stream['code']) != 0) continue;
+        if (stream == null) continue;
+        final code = _toInt(stream['code']);
+        if (code == 1000) restricted = true;
+        if (code != 0) continue;
+        final format = _toInt(stream['format']);
         final level = _toInt(stream['filetype']);
-        if (level <= quality) continue;
+        // Prefer AVC and ordinary HD over special high bitrate renditions.
+        final codecRank = format == 264 ? 2 : (format == 0 ? 1 : 0);
+        final tier = level > 0 && level <= 40 ? level : 0;
         for (final field in ['url', 'comm_url', 'freeflow_url']) {
           final urls = stream[field];
           if (urls is! List) continue;
           for (final value in urls) {
             if (value is! String || _isTrialUrl(value)) continue;
-            final uri = Uri.tryParse(value);
+            // Keep the signed path and query byte-for-byte intact.
+            final link = normalizeHttpsUrl(value);
+            final uri = Uri.tryParse(link);
             if (uri == null ||
                 uri.host.isEmpty ||
                 uri.userInfo.isNotEmpty ||
-                (uri.scheme != 'https' && uri.scheme != 'http')) continue;
-            best = value;
-            quality = level;
-            break;
+                uri.scheme != 'https' ||
+                uri.path.isEmpty) continue;
+            final rank = codecRank * 1000 +
+                tier * 10 +
+                (field == 'freeflow_url' ? 0 : 2) +
+                (value.startsWith('https://') ? 1 : 0);
+            if (rank > bestRank) {
+              best = link;
+              bestRank = rank;
+            }
           }
-          if (quality == level) break;
         }
       }
-      if (best.isEmpty)
-        throw const QqLinkUnavailable('QQ 音乐 MV 暂无可播放视频，请检查账号权限或地区限制');
+      if (best.isEmpty) {
+        if (restricted) {
+          throw const QqLinkUnavailable('QQ 音乐未授权播放此 MV，请检查账号权限或地区限制');
+        }
+        throw const QqLinkUnavailable('QQ 音乐 MV 未返回可用播放地址');
+      }
       final duration = _toInt(streams?['duration']);
       return MediaRequest(
         url: best,
