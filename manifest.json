@@ -1,0 +1,567 @@
+{
+  "id": "imw.media-station",
+  "name": "Hajimi 点歌台",
+  "version": "1.4.4",
+  "api": "^1.0.0",
+  "description": "接管“点播影音”：网易云、哔哩哔哩与 QQ 音乐搜索、歌单、收藏与批量点播。",
+  "author": "铭（原作）· 客户端移植",
+  "homepage": "https://github.com/jingming295/IIROSE-MEDIA-WEB",
+  "icon": "music_note",
+  "entry": "plugin.evc",
+  "platforms": null,
+  "permissions": [
+    "room.read",
+    "user.read",
+    "media.read",
+    "media.request",
+    "media.control",
+    "message.send",
+    "message.intercept",
+    "net",
+    "clipboard.read",
+    "ui.decorate"
+  ],
+  "netHosts": [
+    "music.163.com",
+    "*.music.126.net",
+    "163cn.tv",
+    "api.bilibili.com",
+    "passport.bilibili.com",
+    "api.live.bilibili.com",
+    "*.bilibili.com",
+    "b23.tv",
+    "*.bilivideo.com",
+    "*.bilivideo.cn",
+    "*.hdslb.com",
+    "*.akamaized.net",
+    "1309510434-1fsutl4dzp.ap-hongkong.tencentscf.com",
+    "1309510434-0wsqedndx7.ap-guangzhou.tencentscf.com",
+    "listen.moe",
+    "vocaloid.radioca.st",
+    "u.y.qq.com",
+    "u6.y.qq.com",
+    "c.y.qq.com",
+    "y.qq.com",
+    "y.gtimg.cn",
+    "qpic.y.qq.com",
+    "p.qpic.cn",
+    "ssl.ptlogin2.qq.com",
+    "ssl.ptlogin2.graph.qq.com",
+    "graph.qq.com"
+  ],
+  "contributes": {
+    "pipelines": [
+      "event",
+      "message.send"
+    ],
+    "slots": [
+      "media.request.dialog",
+      "palette.commands",
+      "shortcuts",
+      "locales"
+    ],
+    "commands": [
+      "点播剪贴板里的链接",
+      "单曲循环",
+      "收藏随机"
+    ]
+  },
+  "settings": [
+    {
+      "type": "select",
+      "key": "announceMode",
+      "section": "常规",
+      "title": "点播播报",
+      "options": [
+        {
+          "value": "card",
+          "label": "发卡片"
+        },
+        {
+          "value": "silent",
+          "label": "静默"
+        },
+        {
+          "value": "summary",
+          "label": "批量总结"
+        }
+      ],
+      "default": "card"
+    },
+    {
+      "type": "number",
+      "key": "batchIntervalSec",
+      "section": "常规",
+      "title": "批量点播间隔",
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "秒",
+      "default": 2
+    },
+    {
+      "type": "select",
+      "key": "inputTrigger",
+      "section": "常规",
+      "title": "输入框触发",
+      "options": [
+        {
+          "value": "off",
+          "label": "关闭"
+        },
+        {
+          "value": "link",
+          "label": "@链接 直接点播"
+        }
+      ],
+      "default": "off"
+    },
+    {
+      "type": "select",
+      "key": "lyricOption",
+      "section": "网易云音乐",
+      "title": "歌词",
+      "options": [
+        {
+          "value": "off",
+          "label": "关闭"
+        },
+        {
+          "value": "original",
+          "label": "原文"
+        },
+        {
+          "value": "translated",
+          "label": "翻译"
+        },
+        {
+          "value": "both",
+          "label": "原文 + 翻译"
+        }
+      ],
+      "default": "both"
+    },
+    {
+      "type": "action",
+      "key": "neteaseAccount",
+      "section": "网易云音乐",
+      "title": "账号",
+      "subtitle": "未登录（登录后可拉取个人歌单）",
+      "buttonLabel": "登录",
+      "command": "netease_account"
+    },
+    {
+      "type": "select",
+      "key": "biliQn",
+      "section": "哔哩哔哩",
+      "title": "视频画质",
+      "options": [
+        {
+          "value": "6",
+          "label": "240P"
+        },
+        {
+          "value": "16",
+          "label": "360P"
+        },
+        {
+          "value": "32",
+          "label": "480P"
+        },
+        {
+          "value": "64",
+          "label": "720P"
+        },
+        {
+          "value": "74",
+          "label": "720P60"
+        },
+        {
+          "value": "80",
+          "label": "1080P"
+        },
+        {
+          "value": "112",
+          "label": "1080P+"
+        },
+        {
+          "value": "116",
+          "label": "1080P60"
+        },
+        {
+          "value": "120",
+          "label": "4K"
+        },
+        {
+          "value": "126",
+          "label": "杜比视界"
+        },
+        {
+          "value": "127",
+          "label": "8K"
+        }
+      ],
+      "default": "112"
+    },
+    {
+      "type": "select",
+      "key": "biliStreamFormat",
+      "section": "哔哩哔哩",
+      "title": "获取格式",
+      "options": [
+        {
+          "value": "durl",
+          "label": "durl"
+        },
+        {
+          "value": "dash",
+          "label": "dash"
+        },
+        {
+          "value": "mixed",
+          "label": "混合"
+        }
+      ],
+      "default": "dash"
+    },
+    {
+      "type": "select",
+      "key": "biliLiveQn",
+      "section": "哔哩哔哩",
+      "title": "直播画质",
+      "options": [
+        {
+          "value": "250",
+          "label": "超清"
+        },
+        {
+          "value": "10000",
+          "label": "原画"
+        }
+      ],
+      "default": "10000"
+    },
+    {
+      "type": "number",
+      "key": "liveDurationSec",
+      "section": "哔哩哔哩",
+      "title": "直播点播时长",
+      "min": 60,
+      "max": 86400,
+      "step": 60,
+      "unit": "秒",
+      "default": 43200
+    },
+    {
+      "type": "action",
+      "key": "biliAccount",
+      "section": "哔哩哔哩",
+      "title": "账号",
+      "subtitle": "未登录（最高 480P）",
+      "buttonLabel": "登录",
+      "command": "bili_account"
+    },
+    {
+      "type": "select",
+      "key": "qqQuality",
+      "section": "QQ 音乐",
+      "title": "首选音质",
+      "options": [
+        {
+          "value": "flac",
+          "label": "无损 FLAC"
+        },
+        {
+          "value": "320",
+          "label": "高品质 320k MP3"
+        },
+        {
+          "value": "128",
+          "label": "标准 128k MP3"
+        },
+        {
+          "value": "96",
+          "label": "流畅 96k M4A"
+        }
+      ],
+      "default": "320"
+    },
+    {
+      "type": "toggle",
+      "key": "qqLyrics",
+      "section": "QQ 音乐",
+      "title": "点播附带 LRC 歌词",
+      "default": true
+    },
+    {
+      "type": "action",
+      "key": "qqAccount",
+      "section": "QQ 音乐",
+      "title": "账号",
+      "subtitle": "未登录（会员曲目受限）",
+      "buttonLabel": "登录",
+      "command": "qq_account"
+    },
+    {
+      "type": "toggle",
+      "key": "loop",
+      "section": "自动续播",
+      "title": "单曲循环",
+      "default": false
+    },
+    {
+      "type": "toggle",
+      "key": "shuffle",
+      "section": "自动续播",
+      "title": "收藏随机",
+      "default": false
+    },
+    {
+      "type": "action",
+      "key": "shuffleRange",
+      "section": "自动续播",
+      "title": "随机范围",
+      "subtitle": "共 0 首可随机",
+      "buttonLabel": "选择",
+      "command": "shuffle_range"
+    },
+    {
+      "type": "action",
+      "key": "radio",
+      "section": "电台",
+      "title": "网络电台",
+      "subtitle": "Listen.moe · Vocaloid Radio",
+      "buttonLabel": "选择电台",
+      "command": "open_radio"
+    },
+    {
+      "type": "number",
+      "key": "radioDurationSec",
+      "section": "电台",
+      "title": "电台点播时长",
+      "min": 60,
+      "max": 86400,
+      "step": 60,
+      "unit": "秒",
+      "default": 43200
+    },
+    {
+      "type": "action",
+      "key": "syncEnabled",
+      "section": "云端同步",
+      "title": "云端同步",
+      "subtitle": "未开启 · 本机密钥保存在应用数据目录",
+      "buttonLabel": "开启",
+      "command": "sync_toggle"
+    },
+    {
+      "type": "action",
+      "key": "syncNow",
+      "section": "云端同步",
+      "title": "立即同步",
+      "buttonLabel": "同步",
+      "command": "sync_now"
+    },
+    {
+      "type": "text",
+      "key": "syncServer",
+      "section": "云端同步",
+      "title": "同步服务器",
+      "default": "https://1309510434-0wsqedndx7.ap-guangzhou.tencentscf.com"
+    },
+    {
+      "type": "action",
+      "key": "syncClear",
+      "section": "云端同步",
+      "title": "清空云端",
+      "subtitle": "删除云端保存的加密收藏快照",
+      "buttonLabel": "清空",
+      "command": "sync_clear",
+      "destructive": true
+    },
+    {
+      "type": "action",
+      "key": "syncForget",
+      "section": "云端同步",
+      "title": "忘记本机密钥",
+      "subtitle": "本机密钥保存在应用数据目录，清除后需重新输入口令",
+      "buttonLabel": "忘记",
+      "command": "sync_forget"
+    },
+    {
+      "type": "action",
+      "key": "about",
+      "section": "关于",
+      "title": "原作者：铭",
+      "subtitle": "基于 IIROSE-MEDIA-WEB 项目移植",
+      "buttonLabel": "项目主页",
+      "command": "open_homepage"
+    }
+  ],
+  "locales": {
+    "zh_TW": {
+      "点歌台": "Hajimi 點歌台",
+      "接管“点播影音”：网易云、哔哩哔哩与 QQ 音乐搜索、歌单、收藏与批量点播。": "接管「點播影音」：網易雲、嗶哩嗶哩與 QQ 音樂搜尋、歌單、收藏與批次點播。",
+      "QQ 音乐": "QQ 音樂",
+      "首选音质": "首選音質",
+      "无损 FLAC": "無損 FLAC",
+      "高品质 320k MP3": "高品質 320k MP3",
+      "标准 128k MP3": "標準 128k MP3",
+      "流畅 96k M4A": "流暢 96k M4A",
+      "点播附带 LRC 歌词": "點播附帶 LRC 歌詞",
+      "未登录（会员曲目受限）": "未登入（會員曲目受限）",
+      "铭（原作）· 客户端移植": "銘（原作）· 用戶端移植",
+      "点播剪贴板里的链接": "點播剪貼簿裡的連結",
+      "单曲循环": "單曲循環",
+      "收藏随机": "收藏隨機",
+      "常规": "一般",
+      "网易云音乐": "網易雲音樂",
+      "哔哩哔哩": "嗶哩嗶哩",
+      "自动续播": "自動續播",
+      "电台": "電台",
+      "云端同步": "雲端同步",
+      "关于": "關於",
+      "点播播报": "點播播報",
+      "发卡片": "發卡片",
+      "静默": "靜默",
+      "批量总结": "批次總結",
+      "批量点播间隔": "批次點播間隔",
+      "秒": "秒",
+      "输入框触发": "輸入框觸發",
+      "关闭": "關閉",
+      "@链接 直接点播": "@連結 直接點播",
+      "歌词": "歌詞",
+      "原文": "原文",
+      "翻译": "翻譯",
+      "原文 + 翻译": "原文 + 翻譯",
+      "视频画质": "影片畫質",
+      "240P": "240P",
+      "360P": "360P",
+      "480P": "480P",
+      "720P": "720P",
+      "720P60": "720P60",
+      "1080P": "1080P",
+      "1080P+": "1080P+",
+      "1080P60": "1080P60",
+      "4K": "4K",
+      "杜比视界": "杜比視界",
+      "8K": "8K",
+      "获取格式": "取得格式",
+      "durl": "durl",
+      "dash": "dash",
+      "混合": "混合",
+      "直播画质": "直播畫質",
+      "超清": "超清",
+      "原画": "原畫",
+      "直播点播时长": "直播點播時長",
+      "账号": "帳號",
+      "未登录（最高 480P）": "未登入（最高 480P）",
+      "登录": "登入",
+      "随机范围": "隨機範圍",
+      "共 0 首可随机": "共 0 首可隨機",
+      "选择": "選擇",
+      "网络电台": "網路電台",
+      "Listen.moe · Vocaloid Radio": "Listen.moe · Vocaloid Radio",
+      "选择电台": "選擇電台",
+      "电台点播时长": "電台點播時長",
+      "未开启 · 本机密钥保存在应用数据目录": "未開啟 · 本機金鑰儲存在應用程式資料目錄",
+      "开启": "開啟",
+      "立即同步": "立即同步",
+      "同步": "同步",
+      "同步服务器": "同步伺服器",
+      "清空云端": "清空雲端",
+      "删除云端保存的加密收藏快照": "刪除雲端儲存的加密收藏快照",
+      "清空": "清空",
+      "忘记本机密钥": "忘記本機金鑰",
+      "本机密钥保存在应用数据目录，清除后需重新输入口令": "本機金鑰儲存在應用程式資料目錄，清除後需重新輸入口令",
+      "忘记": "忘記",
+      "原作者：铭": "原作者：銘",
+      "基于 IIROSE-MEDIA-WEB 项目移植": "基於 IIROSE-MEDIA-WEB 專案移植",
+      "项目主页": "專案首頁",
+      "未登录（登录后可拉取个人歌单）": "未登入（登入後可拉取個人歌單）",
+      "Hajimi 点歌台": "Hajimi 點歌台"
+    },
+    "en_US": {
+      "点歌台": "Hajimi Media Station",
+      "接管“点播影音”：网易云、哔哩哔哩与 QQ 音乐搜索、歌单、收藏与批量点播。": "Replaces Request Media with NetEase Cloud Music, Bilibili & QQ Music search, playlists, favorites, and batch requests.",
+      "QQ 音乐": "QQ Music",
+      "首选音质": "Preferred Quality",
+      "无损 FLAC": "Lossless FLAC",
+      "高品质 320k MP3": "High 320k MP3",
+      "标准 128k MP3": "Standard 128k MP3",
+      "流畅 96k M4A": "Low 96k M4A",
+      "点播附带 LRC 歌词": "Include LRC Lyrics",
+      "未登录（会员曲目受限）": "Not signed in (VIP tracks restricted)",
+      "铭（原作）· 客户端移植": "Ming (Original) · Client Port",
+      "点播剪贴板里的链接": "Request link from clipboard",
+      "单曲循环": "Single Repeat",
+      "收藏随机": "Favorites Shuffle",
+      "常规": "General",
+      "网易云音乐": "NetEase Cloud Music",
+      "哔哩哔哩": "Bilibili",
+      "自动续播": "Auto-Play",
+      "电台": "Radio",
+      "云端同步": "Cloud Sync",
+      "关于": "About",
+      "点播播报": "Request Announcement",
+      "发卡片": "Send Card",
+      "静默": "Silent",
+      "批量总结": "Batch Summary",
+      "批量点播间隔": "Batch Request Interval",
+      "秒": "sec",
+      "输入框触发": "Composer Trigger",
+      "关闭": "Off",
+      "@链接 直接点播": "@link instant request",
+      "歌词": "Lyrics",
+      "原文": "Original",
+      "翻译": "Translation",
+      "原文 + 翻译": "Original + Translation",
+      "视频画质": "Video Quality",
+      "240P": "240P",
+      "360P": "360P",
+      "480P": "480P",
+      "720P": "720P",
+      "720P60": "720P60",
+      "1080P": "1080P",
+      "1080P+": "1080P+",
+      "1080P60": "1080P60",
+      "4K": "4K",
+      "杜比视界": "Dolby Vision",
+      "8K": "8K",
+      "获取格式": "Stream Format",
+      "durl": "durl",
+      "dash": "dash",
+      "混合": "Mixed",
+      "直播画质": "Live Quality",
+      "超清": "Ultra HD",
+      "原画": "Original",
+      "直播点播时长": "Live Request Duration",
+      "账号": "Account",
+      "未登录（最高 480P）": "Not signed in (max 480P)",
+      "登录": "Sign In",
+      "随机范围": "Shuffle Range",
+      "共 0 首可随机": "0 tracks available for shuffle",
+      "选择": "Select",
+      "网络电台": "Internet Radio",
+      "Listen.moe · Vocaloid Radio": "Listen.moe · Vocaloid Radio",
+      "选择电台": "Choose Station",
+      "电台点播时长": "Radio Request Duration",
+      "未开启 · 本机密钥保存在应用数据目录": "Disabled · Local key stored in app data directory",
+      "开启": "Enable",
+      "立即同步": "Sync Now",
+      "同步": "Sync",
+      "同步服务器": "Sync Server",
+      "清空云端": "Clear Cloud",
+      "删除云端保存的加密收藏快照": "Delete the encrypted favorites snapshot stored in the cloud",
+      "清空": "Clear",
+      "忘记本机密钥": "Forget Local Key",
+      "本机密钥保存在应用数据目录，清除后需重新输入口令": "Local key is stored in the app data directory; clearing it requires re-entering your passphrase",
+      "忘记": "Forget",
+      "原作者：铭": "Original Author: Ming",
+      "基于 IIROSE-MEDIA-WEB 项目移植": "Ported from the IIROSE-MEDIA-WEB project",
+      "项目主页": "Homepage",
+      "未登录（登录后可拉取个人歌单）": "Not signed in (sign in to load personal playlists)",
+      "Hajimi 点歌台": "Hajimi Media Station"
+    }
+  }
+}

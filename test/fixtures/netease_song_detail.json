@@ -1,0 +1,35 @@
+{
+  "code": 200,
+  "songs": [
+    {
+      "id": 1409311773,
+      "name": "夜に駆ける",
+      "transNames": ["奔向夜晚"],
+      "alias": ["Into The Night"],
+      "duration": 261000,
+      "fee": 8,
+      "noCopyrightRcmd": null,
+      "album": {
+        "picUrl": "http://p1.music.126.net/cover1.jpg",
+        "blurPicUrl": "http://p1.music.126.net/blur1.jpg"
+      },
+      "artists": [
+        { "id": 33927848, "name": "YOASOBI" }
+      ]
+    },
+    {
+      "id": 1472480890,
+      "name": "群青",
+      "alias": ["Gunjou"],
+      "duration": 248000,
+      "fee": 1,
+      "noCopyrightRcmd": { "type": 1 },
+      "album": {
+        "blurPicUrl": "http://p1.music.126.net/blur2.jpg"
+      },
+      "artists": [
+        { "id": 33927848, "name": "YOASOBI" }
+      ]
+    }
+  ]
+}

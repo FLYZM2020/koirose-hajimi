@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "data": {
+    "items": [
+      {
+        "id": 5001,
+        "aid": 99001,
+        "cid": 77001,
+        "title": "第 1 节：和弦基础",
+        "cover": "http://i0.hdslb.com/bfs/pugv/ep1.jpg",
+        "duration": 750
+      }
+    ]
+  }
+}

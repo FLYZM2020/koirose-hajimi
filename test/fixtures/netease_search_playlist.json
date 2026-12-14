@@ -1,0 +1,15 @@
+{
+  "code": 200,
+  "result": {
+    "playlistCount": 1,
+    "playlists": [
+      {
+        "id": 987654321,
+        "name": "深夜循环",
+        "coverImgUrl": "http://p2.music.126.net/pl.jpg",
+        "creator": { "nickname": "示例用户" },
+        "trackCount": 32
+      }
+    ]
+  }
+}

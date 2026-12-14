@@ -1,0 +1,21 @@
+{
+  "code": 200,
+  "album": {
+    "id": 121325042,
+    "name": "THE BOOK",
+    "description": "首张 EP",
+    "picUrl": "http://p2.music.126.net/album.jpg",
+    "artist": { "name": "YOASOBI" },
+    "size": 1
+  },
+  "songs": [
+    {
+      "id": 1409311773,
+      "name": "夜に駆ける",
+      "ar": [{ "name": "YOASOBI" }],
+      "al": { "picUrl": "http://p1.music.126.net/cover1.jpg" },
+      "dt": 261000,
+      "fee": 8
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "code": 0,
+  "data": {
+    "quality": 80,
+    "timelength": 261000,
+    "dash": {
+      "video": [
+        { "id": 80, "codecid": 12, "baseUrl": "https://upos-hz.bilivideo.com/v_80_hevc.m4s" },
+        { "id": 80, "codecid": 13, "baseUrl": "https://upos-hz.bilivideo.com/v_80_av1.m4s" },
+        { "id": 64, "codecid": 7, "baseUrl": "https://upos-hz.bilivideo.com/v_64_avc.m4s" }
+      ],
+      "audio": [
+        { "id": 30280, "codecid": 0, "baseUrl": "https://upos-hz.bilivideo.com/a_30280.m4s" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "code": 0,
+  "data": {
+    "numPages": 3,
+    "numResults": 2,
+    "result": [
+      {
+        "type": "video",
+        "title": "【4K】<em class=\"keyword\">夏日祭</em>现场全程 &amp; 回放",
+        "pic": "//i0.hdslb.com/bfs/archive/vid1.jpg",
+        "author": "某某乐队官方",
+        "bvid": "BV1xx411c7mD",
+        "aid": 170001,
+        "duration": "1:42:10",
+        "arcurl": "http://www.bilibili.com/video/av170001"
+      },
+      {
+        "type": "ketang",
+        "title": "编曲入门课程",
+        "pic": "//i0.hdslb.com/bfs/archive/ketang.jpg",
+        "author": "音乐学院",
+        "id": 8899,
+        "season_id": 8899,
+        "duration": "12:30",
+        "arcurl": "https://www.bilibili.com/cheese/play/ss8899"
+      }
+    ]
+  }
+}

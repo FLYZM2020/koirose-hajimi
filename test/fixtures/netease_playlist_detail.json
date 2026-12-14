@@ -1,0 +1,25 @@
+{
+  "code": 200,
+  "playlist": {
+    "id": 987654321,
+    "name": "深夜循环",
+    "description": "适合夜里一个人听的歌单",
+    "coverImgUrl": "http://p2.music.126.net/pl.jpg",
+    "creator": { "nickname": "示例用户" },
+    "trackCount": 2,
+    "tracks": [
+      {
+        "id": 1409311773,
+        "name": "夜に駆ける",
+        "ar": [{ "name": "YOASOBI" }],
+        "al": { "picUrl": "http://p1.music.126.net/cover1.jpg" },
+        "dt": 261000,
+        "fee": 8
+      }
+    ],
+    "trackIds": [
+      { "id": 1409311773 },
+      { "id": 1472480890 }
+    ]
+  }
+}

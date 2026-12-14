@@ -1,0 +1,51 @@
+{
+  "code": 0,
+  "data": {
+    "live_status": 1,
+    "is_hidden": false,
+    "is_locked": false,
+    "encrypted": false,
+    "playurl_info": {
+      "playurl": {
+        "stream": [
+          {
+            "protocol_name": "http_hls",
+            "format": [
+              {
+                "format_name": "ts",
+                "codec": [
+                  {
+                    "codec_name": "avc",
+                    "current_qn": 10000,
+                    "base_url": "/live-bvc/hls/room1.m3u8",
+                    "url_info": [
+                      { "host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?token=hls1" }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "protocol_name": "http_stream",
+            "format": [
+              {
+                "format_name": "flv",
+                "codec": [
+                  {
+                    "codec_name": "avc",
+                    "current_qn": 10000,
+                    "base_url": "/live-bvc/flv/room1.flv",
+                    "url_info": [
+                      { "host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?token=flv1" }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,1015 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:rose_ext/rose_ext.dart';
+
+import '../../model/media_item.dart';
+import '../media_source.dart';
+import 'qq_auth.dart';
+
+class _QqQualitySpec {
+  const _QqQualitySpec({
+    required this.key,
+    required this.prefix,
+    required this.ext,
+    required this.bitRate,
+  });
+
+  final String key;
+  final String prefix;
+  final String ext;
+  final int bitRate;
+
+  String buildSingleFilename(String mediaMid) => '$prefix$mediaMid.$ext';
+  String buildDoubleFilename(String mediaMid) => '$prefix$mediaMid$mediaMid.$ext';
+}
+
+/// QQ 音乐数据源（实现统一 [MediaSource] 接口，原生接入点歌台搜索、歌单、收藏、批量与链接识别）。
+class QqMusicSource implements MediaSource {
+  QqMusicSource({
+    required this.net,
+    required this.storage,
+    required this.authStore,
+    String Function()? qualityProvider,
+    bool Function()? includeLyricsProvider,
+  })  : _qualityProvider = qualityProvider,
+        _includeLyricsProvider = includeLyricsProvider;
+
+  static const String _ua =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  static const String _yqqReferer = 'https://y.qq.com/';
+  static const String _defaultCdn = 'https://ws.stream.qqmusic.qq.com/';
+
+  static const List<_QqQualitySpec> _qualities = <_QqQualitySpec>[
+    _QqQualitySpec(key: 'flac', prefix: 'F000', ext: 'flac', bitRate: 999),
+    _QqQualitySpec(key: '320', prefix: 'M800', ext: 'mp3', bitRate: 320),
+    _QqQualitySpec(key: '128', prefix: 'M500', ext: 'mp3', bitRate: 128),
+    _QqQualitySpec(key: '96', prefix: 'C400', ext: 'm4a', bitRate: 96),
+  ];
+
+  final NetHost net;
+  final StorageHost storage;
+  final QqAuthStore authStore;
+  final String Function()? _qualityProvider;
+  final bool Function()? _includeLyricsProvider;
+  final Random _rng = Random();
+  String? _cachedGuid;
+
+  @override
+  String get id => MediaSourceId.qq;
+
+  QqSession? get _session => authStore.session;
+
+  String get _preferredQuality =>
+      _qualityProvider != null ? _qualityProvider() : '320';
+
+  bool get _includeLyrics =>
+      _includeLyricsProvider != null ? _includeLyricsProvider() : true;
+
+  String get _guid {
+    if (_cachedGuid != null) return _cachedGuid!;
+    final saved = storage.get<Object?>('qq.music.guid');
+    if (saved is String && saved.length == 32) {
+      _cachedGuid = saved;
+      return saved;
+    }
+    const chars = '0123456789ABCDEF';
+    final buf = StringBuffer();
+    for (var i = 0; i < 32; i++) {
+      buf.write(chars[_rng.nextInt(chars.length)]);
+    }
+    final generated = buf.toString();
+    _cachedGuid = generated;
+    storage.set('qq.music.guid', generated);
+    return generated;
+  }
+
+  String _randomSearchId() {
+    const chars = '0123456789ABCDEF';
+    final buf = StringBuffer();
+    for (var i = 0; i < 37; i++) {
+      buf.write(chars[_rng.nextInt(chars.length)]);
+    }
+    return buf.toString();
+  }
+
+  @override
+  Future<MediaSearchPage> search(
+    String keyword, {
+    required String kind,
+    int batch = 1,
+  }) async {
+    final clean = keyword.trim();
+    if (clean.isEmpty) {
+      return MediaSearchPage(
+        items: const <MediaItem>[],
+        totalCount: 0,
+        batch: batch,
+        hasMore: false,
+      );
+    }
+
+    const pageSize = 30;
+    if (kind == MediaItemKind.playlist) {
+      return _searchPlaylists(clean, batch: batch, limit: 20);
+    }
+    return _searchSongs(clean, batch: batch, limit: pageSize);
+  }
+
+  Future<MediaSearchPage> _searchSongs(
+    String keyword, {
+    required int batch,
+    required int limit,
+  }) async {
+    try {
+      final payload = <String, Object?>{
+        'comm': _pcComm(_session),
+        'music.search.SearchCgiService': <String, Object?>{
+          'module': 'music.search.SearchCgiService',
+          'method': 'DoSearchForQQMusicDesktop',
+          'param': <String, Object?>{
+            'query': keyword,
+            'search_type': 0,
+            'num_per_page': limit,
+            'page_num': batch,
+            'remoteplace': 'txt.newclient.top',
+            'searchid': _randomSearchId(),
+            'grp': 1,
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u6.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _pcHeaders(_session, attachCookie: false),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 15),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final svc = _asMap(root?['music.search.SearchCgiService']);
+      final data = _asMap(svc?['data']);
+      final meta = _asMap(data?['meta']);
+      final body = _asMap(data?['body']);
+      final songObj = _asMap(body?['song']);
+      final list = songObj?['list'];
+      if (list is List && list.isNotEmpty) {
+        final items = _parseSongList(list);
+        final total = _toInt(meta?['sum']);
+        final nextPage = _toInt(meta?['nextpage']);
+        return MediaSearchPage(
+          items: items,
+          totalCount: total > items.length ? total : items.length,
+          batch: batch,
+          hasMore: nextPage > 0,
+        );
+      }
+    } catch (_) {}
+
+    // 备用旧 CGI 搜歌
+    final uri = Uri.parse(
+      'https://c.y.qq.com/soso/fcgi-bin/client_search_cp',
+    ).replace(
+      queryParameters: <String, String>{
+        'w': keyword,
+        'p': '$batch',
+        'n': '$limit',
+        'format': 'json',
+      },
+    );
+    final resp = await net.get(
+      uri,
+      headers: const <String, String>{
+        'user-agent': _ua,
+        'referer': _yqqReferer,
+      },
+      timeout: const Duration(seconds: 12),
+    );
+    final root = _tryDecodeMap(resp.text);
+    final data = _asMap(root?['data']);
+    final songObj = _asMap(data?['song']);
+    final list = songObj?['list'];
+    final items = list is List ? _parseSongList(list) : <MediaItem>[];
+    final total = _toInt(songObj?['totalnum']);
+    return MediaSearchPage(
+      items: items,
+      totalCount: total > items.length ? total : items.length,
+      batch: batch,
+      hasMore: batch * limit < total,
+    );
+  }
+
+  Future<MediaSearchPage> _searchPlaylists(
+    String keyword, {
+    required int batch,
+    required int limit,
+  }) async {
+    final payload = <String, Object?>{
+      'comm': _pcComm(_session),
+      'music.search.SearchCgiService': <String, Object?>{
+        'module': 'music.search.SearchCgiService',
+        'method': 'DoSearchForQQMusicDesktop',
+        'param': <String, Object?>{
+          'query': keyword,
+          'search_type': 3,
+          'num_per_page': limit,
+          'page_num': batch,
+          'remoteplace': 'sizer.newclient.playlist',
+          'searchid': _randomSearchId(),
+          'grp': 1,
+        },
+      },
+    };
+    final resp = await net.post(
+      Uri.parse('https://u6.y.qq.com/cgi-bin/musicu.fcg'),
+      headers: _pcHeaders(_session, attachCookie: false),
+      body: jsonEncode(payload),
+      timeout: const Duration(seconds: 15),
+    );
+    final root = _tryDecodeMap(resp.text);
+    final svc = _asMap(root?['music.search.SearchCgiService']);
+    final data = _asMap(svc?['data']);
+    final meta = _asMap(data?['meta']);
+    final body = _asMap(data?['body']);
+    final songlistObj = _asMap(body?['songlist']);
+    final list = songlistObj?['list'];
+    final out = <MediaItem>[];
+    if (list is List) {
+      for (var i = 0; i < list.length; i++) {
+        final item = _asMap(list[i]);
+        if (item == null) continue;
+        final dissid = '${item['dissid'] ?? ''}'.trim();
+        final title = _cleanHtml('${item['dissname'] ?? ''}');
+        if (dissid.isEmpty || title.isEmpty) continue;
+        final creatorMap = _asMap(item['creator']);
+        final creator = _cleanHtml('${creatorMap?['name'] ?? ''}');
+        out.add(
+          MediaItem(
+            source: MediaSourceId.qq,
+            kind: MediaItemKind.playlist,
+            mediaId: dissid,
+            title: title,
+            author: creator,
+            coverUrl: normalizeHttpsUrl('${item['imgurl'] ?? ''}'),
+            websiteUrl:
+                Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
+            trackCount: _toInt(item['song_count']),
+          ),
+        );
+      }
+    }
+    final total = _toInt(meta?['sum']);
+    final nextPage = _toInt(meta?['nextpage']);
+    return MediaSearchPage(
+      items: out,
+      totalCount: total > out.length ? total : out.length,
+      batch: batch,
+      hasMore: nextPage > 0,
+    );
+  }
+
+  /// 读取当前登录 QQ 音乐账号的自建歌单（含“我喜欢”）与收藏歌单。
+  Future<List<MediaItem>> fetchUserPlaylists() async {
+    final s = _session;
+    if (s == null || !s.isValid) {
+      throw Exception('请先登录 QQ 音乐后再查看个人歌单');
+    }
+
+    final out = <MediaItem>[];
+    final seen = <String>{};
+    Object? lastError;
+    var anySuccess = false;
+
+    // 自建歌单（含我喜欢）
+    try {
+      final uri = Uri.parse(
+        'https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss',
+      ).replace(
+        queryParameters: <String, String>{
+          'hostuin': s.musicId,
+          'sin': '0',
+          'size': '200',
+          'format': 'json',
+          'inCharset': 'utf8',
+          'outCharset': 'utf-8',
+        },
+      );
+      final resp = await net.get(
+        uri,
+        headers: <String, String>{
+          'user-agent': _ua,
+          'referer': _yqqReferer,
+          'cookie': s.toCookieHeader(),
+        },
+        timeout: const Duration(seconds: 15),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final code = _toInt(root?['code']);
+      if (code != 0) {
+        lastError = Exception('QQ 音乐自建歌单返回异常（code=$code），请尝试重新登录');
+      } else {
+        anySuccess = true;
+        final data = _asMap(root?['data']);
+        final dissList = data?['disslist'];
+        if (dissList is List) {
+          for (var i = 0; i < dissList.length; i++) {
+            final item = _asMap(dissList[i]);
+            if (item == null) continue;
+            final tid = '${item['tid'] ?? ''}'.trim();
+            final dirId = _toInt(item['dirid']);
+            final name = _cleanHtml('${item['diss_name'] ?? ''}');
+            if (tid.isEmpty || tid == '0' || name.isEmpty || dirId == 205) {
+              continue;
+            }
+            if (!seen.add(tid)) continue;
+            final mediaItem = MediaItem(
+              source: MediaSourceId.qq,
+              kind: MediaItemKind.playlist,
+              mediaId: tid,
+              title: name,
+              author: s.displayName,
+              coverUrl: normalizeHttpsUrl('${item['diss_cover'] ?? ''}'),
+              websiteUrl:
+                  Uri.https('y.qq.com', '/n/ryqq/playlist/$tid').toString(),
+              trackCount: _toInt(item['song_cnt']),
+            );
+            if (dirId == 201) {
+              out.insert(0, mediaItem);
+            } else {
+              out.add(mediaItem);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      lastError = e;
+    }
+
+    // 收藏的他人歌单
+    try {
+      final uri = Uri.parse(
+        'https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg',
+      ).replace(
+        queryParameters: <String, String>{
+          'ct': '20',
+          'cid': '205360956',
+          'userid': s.musicId,
+          'reqtype': '3',
+          'sin': '0',
+          'ein': '200',
+          'format': 'json',
+        },
+      );
+      final resp = await net.get(
+        uri,
+        headers: <String, String>{
+          'user-agent': _ua,
+          'referer': _yqqReferer,
+          'cookie': s.toCookieHeader(),
+        },
+        timeout: const Duration(seconds: 15),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final code = _toInt(root?['code']);
+      if (code != 0) {
+        lastError ??= Exception('QQ 音乐收藏歌单返回异常（code=$code），请尝试重新登录');
+      } else {
+        anySuccess = true;
+        final data = _asMap(root?['data']);
+        final cdlist = data?['cdlist'];
+        if (cdlist is List) {
+          for (var i = 0; i < cdlist.length; i++) {
+            final item = _asMap(cdlist[i]);
+            if (item == null) continue;
+            final dissid = '${item['dissid'] ?? ''}'.trim();
+            final title = _cleanHtml('${item['dissname'] ?? ''}');
+            if (dissid.isEmpty || dissid == '0' || title.isEmpty) continue;
+            if (!seen.add(dissid)) continue;
+            out.add(
+              MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.playlist,
+                mediaId: dissid,
+                title: title,
+                author: _cleanHtml('${item['nickname'] ?? ''}'),
+                coverUrl: normalizeHttpsUrl('${item['logo'] ?? ''}'),
+                websiteUrl:
+                    Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
+                trackCount: _toInt(item['songnum']),
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      lastError ??= e;
+    }
+
+    if (!anySuccess && out.isEmpty && lastError != null) {
+      throw Exception('拉取 QQ 音乐个人歌单失败：$lastError');
+    }
+    return out;
+  }
+
+  /// 展开 QQ 音乐歌单详情。
+  Future<MediaCollectionDetail> playlistDetail(String playlistId) async {
+    final numericId = int.tryParse(playlistId.trim());
+    if (numericId == null || numericId <= 0) {
+      throw Exception('无效的 QQ 音乐歌单 ID：$playlistId');
+    }
+
+    final payload = <String, Object?>{
+      'comm': _genericComm(_session),
+      'req_0': <String, Object?>{
+        'module': 'music.srfDissInfo.aiDissInfo',
+        'method': 'uniform_get_Dissinfo',
+        'param': <String, Object?>{
+          'disstid': numericId,
+          'enc_host_uin': '',
+          'tag': 1,
+          'userinfo': 1,
+          'song_begin': 0,
+          'song_num': 1000,
+          'onlysonglist': 0,
+          'orderlist': 1,
+        },
+      },
+    };
+    final resp = await net.post(
+      Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+      headers: _genericHeaders(_session),
+      body: jsonEncode(payload),
+      timeout: const Duration(seconds: 15),
+    );
+    final root = _tryDecodeMap(resp.text);
+    final req0 = _asMap(root?['req_0']);
+    final data = _asMap(req0?['data']);
+    if (data == null) {
+      throw Exception('QQ 音乐歌单加载失败');
+    }
+    final dirinfo = _asMap(data['dirinfo']);
+    final songlist = data['songlist'];
+    final tracks =
+        songlist is List ? _parseSongList(songlist) : <MediaItem>[];
+    final creatorMap = _asMap(dirinfo?['creator']);
+    final title = _cleanHtml('${dirinfo?['title'] ?? 'QQ 音乐歌单 $playlistId'}');
+    final cover = normalizeHttpsUrl('${dirinfo?['picurl'] ?? ''}');
+    final desc = _cleanHtml('${dirinfo?['desc'] ?? ''}');
+    final creator = _cleanHtml(
+      '${creatorMap?['name'] ?? dirinfo?['host_nick'] ?? ''}',
+    );
+    final headerItem = MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.playlist,
+      mediaId: playlistId,
+      title: title.isEmpty ? 'QQ 音乐歌单 $playlistId' : title,
+      author: creator,
+      coverUrl: cover,
+      websiteUrl:
+          Uri.https('y.qq.com', '/n/ryqq/playlist/$playlistId').toString(),
+      trackCount: tracks.length,
+    );
+    return MediaCollectionDetail(
+      item: headerItem,
+      tracks: tracks,
+      description: desc,
+    );
+  }
+
+  /// 按 songMid 获取单曲元数据（供链接识别器使用）。
+  Future<MediaItem?> songDetailByMid(String songMid) async {
+    final clean = songMid.trim();
+    if (clean.isEmpty) return null;
+    final payload = <String, Object?>{
+      'comm': _genericComm(_session),
+      'req_0': <String, Object?>{
+        'module': 'music.trackInfo.UniformRuleCtrl',
+        'method': 'CgiGetTrackInfo',
+        'param': <String, Object?>{
+          'types': <int>[0],
+          'mids': <String>[clean],
+          'ctx': 0,
+          'client': 1,
+          'modify_stamp': <int>[0],
+        },
+      },
+    };
+    final resp = await net.post(
+      Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+      headers: _genericHeaders(_session),
+      body: jsonEncode(payload),
+      timeout: const Duration(seconds: 12),
+    );
+    final root = _tryDecodeMap(resp.text);
+    final req0 = _asMap(root?['req_0']);
+    final data = _asMap(req0?['data']);
+    final tracks = data?['tracks'];
+    if (tracks is List && tracks.isNotEmpty) {
+      final parsed = _parseSongList(tracks);
+      if (parsed.isNotEmpty) return parsed.first;
+    }
+    return null;
+  }
+
+  @override
+  Future<MediaCollectionDetail> drillDown(MediaItem item) {
+    return playlistDetail(item.mediaId);
+  }
+
+  @override
+  Future<MediaRequest> resolve(
+    MediaItem item, {
+    bool announce = true,
+  }) async {
+    var effectiveExtra = item.extra;
+    var mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
+    if (mediaMid.isEmpty) {
+      // 收藏夹/历史记录条目可能缺少 mediaMid，补查单曲详情以获取真实 media_mid 与音质信息
+      try {
+        final detail = await songDetailByMid(item.mediaId);
+        if (detail != null) {
+          effectiveExtra = detail.extra;
+          mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
+    final resolvedMid = mediaMid.isNotEmpty ? mediaMid : item.mediaId;
+    final chain = _filterAvailableQualities(
+      _qualityFallbackChain(_preferredQuality),
+      effectiveExtra,
+    );
+
+    String? resolvedUrl;
+    _QqQualitySpec? resolvedSpec;
+    var onlyTrial = false;
+    for (var i = 0; i < chain.length; i++) {
+      final spec = chain[i];
+      final url = await _requestVkeyUrl(
+        songMid: item.mediaId,
+        singleFilename: spec.buildSingleFilename(resolvedMid),
+        doubleFilename: spec.buildDoubleFilename(resolvedMid),
+      );
+      if (url != null && url.isNotEmpty) {
+        if (_isTrialUrl(url)) {
+          onlyTrial = true;
+          continue;
+        }
+        resolvedUrl = url;
+        resolvedSpec = spec;
+        break;
+      }
+    }
+
+    if (resolvedUrl == null || resolvedSpec == null) {
+      final hint = onlyTrial || (item.fee > 0 && !authStore.isLoggedIn)
+          ? '该 QQ 音乐曲目需要 VIP 权限（当前仅返回试听片段或无权限），请确认已登录有效会员账号'
+          : '未获取到该 QQ 音乐曲目的可播放直链';
+      throw Exception(hint);
+    }
+
+    String? lyrics;
+    if (_includeLyrics) {
+      final songId = _toInt(effectiveExtra['songId']);
+      lyrics = await _fetchLyrics(songMid: item.mediaId, songId: songId);
+    }
+
+    return MediaRequest(
+      url: resolvedUrl,
+      title: item.title,
+      artist: item.author,
+      coverUrl: item.coverUrl,
+      durationSec: (item.durationSec ?? 240).toDouble(),
+      originUrl: item.websiteUrl.isNotEmpty
+          ? item.websiteUrl
+          : Uri.https('y.qq.com', '/n/ryqq/songDetail/${item.mediaId}')
+              .toString(),
+      platform: MediaPlatform.qq,
+      lyrics: lyrics,
+      bitRate: resolvedSpec.bitRate,
+      colorHex: '1E8E5A',
+      announce: announce,
+    );
+  }
+
+  Future<String?> _requestVkeyUrl({
+    required String songMid,
+    required String singleFilename,
+    required String doubleFilename,
+  }) async {
+    final s = _session;
+    final uin = s != null && s.isValid ? s.musicId : '0';
+
+    // 通道 1：PC UrlGetVkey（双 media_mid）
+    try {
+      final payload = <String, Object?>{
+        'comm': _pcComm(s),
+        'music.vkey.GetVkey': <String, Object?>{
+          'module': 'music.vkey.GetVkey',
+          'method': 'UrlGetVkey',
+          'param': <String, Object?>{
+            'guid': _guid,
+            'songmid': <String>[songMid],
+            'songtype': <int>[0],
+            'uin': uin,
+            'loginflag': 1,
+            'platform': '20',
+            'filename': <String>[doubleFilename],
+            'ctx': 0,
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u6.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _pcHeaders(s, attachCookie: s != null),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 12),
+      );
+      final url =
+          _extractVkeyUrl(_tryDecodeMap(resp.text), 'music.vkey.GetVkey');
+      if (url != null && url.isNotEmpty) return url;
+    } catch (_) {}
+
+    // 通道 2：GetEVkey / CgiGetEVkey（单 media_mid，可绕过部分 104003 无直链）
+    try {
+      final evComm = <String, Object?>{
+        'ct': 24,
+        'cv': 0,
+        'format': 'json',
+        'uin': uin,
+      };
+      if (s != null && s.isValid) {
+        evComm['authst'] = s.musicKey;
+        evComm['tmeLoginType'] = s.loginType;
+      }
+      final payload = <String, Object?>{
+        'comm': evComm,
+        'req_0': <String, Object?>{
+          'module': 'music.vkey.GetEVkey',
+          'method': 'CgiGetEVkey',
+          'param': <String, Object?>{
+            'guid': _guid,
+            'songmid': <String>[songMid],
+            'songtype': <int>[0],
+            'uin': uin,
+            'loginflag': 1,
+            'platform': '20',
+            'filename': <String>[singleFilename],
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(s),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 12),
+      );
+      final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
+      if (url != null && url.isNotEmpty) return url;
+    } catch (_) {}
+
+    // 通道 3：vkey.GetVkeyServer / CgiGetVkey（单 media_mid 经典兜底）
+    try {
+      final payload = <String, Object?>{
+        'comm': _genericComm(s),
+        'req_0': <String, Object?>{
+          'module': 'vkey.GetVkeyServer',
+          'method': 'CgiGetVkey',
+          'param': <String, Object?>{
+            'guid': _guid,
+            'songmid': <String>[songMid],
+            'songtype': <int>[0],
+            'uin': uin,
+            'loginflag': 1,
+            'platform': '20',
+            'filename': <String>[singleFilename],
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(s),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 12),
+      );
+      final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
+      if (url != null && url.isNotEmpty) return url;
+    } catch (_) {}
+
+    return null;
+  }
+
+  Future<String?> _fetchLyrics({
+    required String songMid,
+    required int songId,
+  }) async {
+    try {
+      final payload = <String, Object?>{
+        'comm': _genericComm(_session),
+        'req_0': <String, Object?>{
+          'module': 'music.musichallSong.PlayLyricInfo',
+          'method': 'GetPlayLyricInfo',
+          'param': <String, Object?>{
+            'songMID': songMid,
+            'songID': songId,
+            'trans': 0,
+            'roma': 0,
+            'crypt': 0,
+            'qrc': 0,
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(_session),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 10),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final req0 = _asMap(root?['req_0']);
+      final data = _asMap(req0?['data']);
+      final rawLyric = (data?['lyric'] ?? '').toString().trim();
+      if (rawLyric.isNotEmpty) {
+        final decoded = _tryDecodeBase64Utf8(rawLyric);
+        if (decoded.isNotEmpty) return decoded;
+      }
+    } catch (_) {}
+
+    try {
+      final uri = Uri.parse(
+        'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
+      ).replace(
+        queryParameters: <String, String>{
+          'songmid': songMid,
+          'format': 'json',
+          'nobase64': '1',
+          'g_tk': '5381',
+        },
+      );
+      final resp = await net.get(
+        uri,
+        headers: const <String, String>{
+          'user-agent': _ua,
+          'referer': _yqqReferer,
+        },
+        timeout: const Duration(seconds: 10),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final rawLyric = (root?['lyric'] ?? '').toString().trim();
+      if (rawLyric.isNotEmpty) return rawLyric;
+    } catch (_) {}
+
+    return null;
+  }
+
+  Map<String, Object?> _pcComm(QqSession? session) {
+    final map = <String, Object?>{
+      'ct': '19',
+      'cv': '2276',
+      '_channelid': '20',
+      '_os_version': '6.2.9200-2',
+      'patch': '118',
+      'tmeAppID': 'qqmusic',
+      'guid': _guid,
+    };
+    if (session != null && session.isValid) {
+      map['uin'] = session.musicId;
+      map['authst'] = session.musicKey;
+      map['tmeLoginType'] = session.loginType;
+    } else {
+      map['uin'] = '0';
+    }
+    return map;
+  }
+
+  Map<String, Object?> _genericComm(QqSession? session) {
+    final map = <String, Object?>{
+      'ct': 11,
+      'cv': 13020508,
+      'v': 13020508,
+      'tmeAppID': 'qqmusic',
+      'format': 'json',
+      'inCharset': 'utf-8',
+      'outCharset': 'utf-8',
+      'uid': _guid,
+    };
+    if (session != null && session.isValid) {
+      map['qq'] = session.musicId;
+      map['authst'] = session.musicKey;
+      map['tmeLoginType'] = '${session.loginType}';
+    } else {
+      map['qq'] = '0';
+    }
+    return map;
+  }
+
+  Map<String, String> _pcHeaders(
+    QqSession? session, {
+    required bool attachCookie,
+  }) {
+    final headers = <String, String>{
+      'user-agent': _ua,
+      'referer': _yqqReferer,
+      'content-type': 'application/json; charset=utf-8',
+    };
+    if (attachCookie && session != null && session.isValid) {
+      headers['cookie'] = session.toCookieHeader();
+    }
+    return headers;
+  }
+
+  static List<_QqQualitySpec> _filterAvailableQualities(
+    List<_QqQualitySpec> chain,
+    Map<String, Object?> extra,
+  ) {
+    final hasSizeInfo = extra.containsKey('sizeFlac') ||
+        extra.containsKey('size320') ||
+        extra.containsKey('size128');
+    if (!hasSizeInfo) return chain;
+    final filtered = <_QqQualitySpec>[];
+    for (var i = 0; i < chain.length; i++) {
+      final q = chain[i];
+      if (q.key == 'flac' && _toInt(extra['sizeFlac']) <= 0) continue;
+      if (q.key == '320' && _toInt(extra['size320']) <= 0) continue;
+      if (q.key == '128' && _toInt(extra['size128']) <= 0) continue;
+      filtered.add(q);
+    }
+    return filtered.isEmpty ? chain : filtered;
+  }
+
+  static bool _isTrialUrl(String url) {
+    final upper = url.toUpperCase();
+    return upper.contains('/RS02') || upper.contains('RS0200');
+  }
+
+  Map<String, String> _genericHeaders(QqSession? session) {
+    final headers = <String, String>{
+      'user-agent': _ua,
+      'referer': _yqqReferer,
+      'content-type': 'application/json; charset=utf-8',
+    };
+    if (session != null && session.isValid) {
+      headers['cookie'] = session.toCookieHeader();
+    }
+    return headers;
+  }
+
+  static List<_QqQualitySpec> _qualityFallbackChain(String preferred) {
+    final idx = _qualities.indexWhere((_QqQualitySpec q) => q.key == preferred);
+    if (idx < 0) return _qualities.sublist(1);
+    return _qualities.sublist(idx);
+  }
+
+  static String? _extractVkeyUrl(Map<String, Object?>? root, String key) {
+    final block = _asMap(root?[key]);
+    final data = _asMap(block?['data']);
+    if (data == null) return null;
+    final midurlinfo = data['midurlinfo'];
+    if (midurlinfo is! List || midurlinfo.isEmpty) return null;
+    final first = _asMap(midurlinfo[0]);
+    if (first == null) return null;
+    final purl = (first['purl'] ?? '').toString().trim();
+    if (purl.isEmpty) return null;
+    if (purl.startsWith('http://') || purl.startsWith('https://')) {
+      return normalizeHttpsUrl(purl);
+    }
+    var base = _defaultCdn;
+    final sip = data['sip'];
+    if (sip is List) {
+      for (var i = 0; i < sip.length; i++) {
+        final candidate = (sip[i] ?? '').toString().trim();
+        if (candidate.startsWith('https://')) {
+          base = candidate;
+          break;
+        }
+      }
+      if (base == _defaultCdn && sip.isNotEmpty) {
+        final firstSip = (sip[0] ?? '').toString().trim();
+        if (firstSip.isNotEmpty) base = normalizeHttpsUrl(firstSip);
+      }
+    }
+    if (!base.endsWith('/') && !purl.startsWith('/')) {
+      return '$base/$purl';
+    }
+    return '$base$purl';
+  }
+
+  static List<MediaItem> _parseSongList(List<Object?> rawList) {
+    final out = <MediaItem>[];
+    for (var i = 0; i < rawList.length; i++) {
+      final item = _asMap(rawList[i]);
+      if (item == null) continue;
+      final parsed = _parseSingleSong(item);
+      if (parsed != null) out.add(parsed);
+    }
+    return out;
+  }
+
+  static MediaItem? _parseSingleSong(Map<String, Object?> raw) {
+    final mid = '${raw['mid'] ?? raw['songmid'] ?? ''}'.trim();
+    if (mid.isEmpty) return null;
+    final songId = _toInt(raw['id'] ?? raw['songid']);
+    final title =
+        _cleanHtml('${raw['name'] ?? raw['title'] ?? raw['songname'] ?? ''}');
+    if (title.isEmpty) return null;
+
+    final fileMap = _asMap(raw['file']);
+    final mediaMid =
+        '${fileMap?['media_mid'] ?? raw['strMediaMid'] ?? mid}'.trim();
+
+    final albumMap = _asMap(raw['album']);
+    final albumMid = '${albumMap?['mid'] ?? raw['albummid'] ?? ''}'.trim();
+    final albumName =
+        _cleanHtml('${albumMap?['name'] ?? raw['albumname'] ?? ''}');
+
+    final singers = raw['singer'];
+    final artistNames = <String>[];
+    if (singers is List) {
+      for (var i = 0; i < singers.length; i++) {
+        final sMap = _asMap(singers[i]);
+        final sName = _cleanHtml('${sMap?['name'] ?? ''}');
+        if (sName.isNotEmpty) artistNames.add(sName);
+      }
+    }
+    final artist = artistNames.isEmpty ? '未知歌手' : artistNames.join(' / ');
+    final interval = _toInt(raw['interval']);
+    final payMap = _asMap(raw['pay']);
+    final payPlay = _toInt(payMap?['pay_play'] ?? payMap?['payplay']);
+
+    final coverUrl = albumMid.isEmpty
+        ? ''
+        : Uri.https(
+            'y.gtimg.cn',
+            '/music/photo_new/T002R300x300M000$albumMid.jpg',
+          ).toString();
+
+    return MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: mid,
+      title: title,
+      subtitle: albumName,
+      author: artist,
+      coverUrl: coverUrl,
+      websiteUrl: Uri.https('y.qq.com', '/n/ryqq/songDetail/$mid').toString(),
+      durationSec: interval > 0 ? interval : null,
+      fee: payPlay > 0 ? 1 : 0,
+      extra: <String, Object?>{
+        'mediaMid': mediaMid.isEmpty ? mid : mediaMid,
+        'songId': songId,
+        if (fileMap != null) 'sizeFlac': _toInt(fileMap['size_flac']),
+        if (fileMap != null) 'size320': _toInt(fileMap['size_320mp3']),
+        if (fileMap != null) 'size128': _toInt(fileMap['size_128mp3']),
+      },
+    );
+  }
+
+  static String _tryDecodeBase64Utf8(String raw) {
+    try {
+      final cleaned = raw.replaceAll('\n', '').replaceAll('\r', '').trim();
+      final bytes = base64Decode(cleaned);
+      return utf8.decode(bytes, allowMalformed: true).trim();
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  static Map<String, Object?>? _tryDecodeMap(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map) return Map<String, Object?>.from(decoded);
+    } catch (_) {
+      final start = text.indexOf('{');
+      final end = text.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        try {
+          final decoded = jsonDecode(text.substring(start, end + 1));
+          if (decoded is Map) return Map<String, Object?>.from(decoded);
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  static Map<String, Object?>? _asMap(Object? raw) {
+    if (raw is Map) return Map<String, Object?>.from(raw);
+    return null;
+  }
+
+  static int _toInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is double) return raw.round();
+    return int.tryParse('${raw ?? ''}') ?? 0;
+  }
+
+  static String _cleanHtml(String raw) {
+    return raw
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .trim();
+  }
+}

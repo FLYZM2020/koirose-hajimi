@@ -1,0 +1,14 @@
+{
+  "code": 200,
+  "result": {
+    "mvCount": 1,
+    "mvs": [
+      {
+        "id": 10935916,
+        "name": "夜に駆ける MV",
+        "cover": "http://p3.music.126.net/mv.jpg",
+        "artistName": "YOASOBI"
+      }
+    ]
+  }
+}

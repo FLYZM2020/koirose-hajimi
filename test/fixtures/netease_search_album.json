@@ -1,0 +1,15 @@
+{
+  "code": 200,
+  "result": {
+    "albumCount": 1,
+    "albums": [
+      {
+        "id": 121325042,
+        "name": "THE BOOK",
+        "picUrl": "http://p2.music.126.net/album.jpg",
+        "artist": { "name": "YOASOBI" },
+        "size": 9
+      }
+    ]
+  }
+}

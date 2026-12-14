@@ -1,0 +1,17 @@
+{
+  "code": 0,
+  "data": {
+    "numPages": 1,
+    "numResults": 1,
+    "result": {
+      "live_room": [
+        {
+          "roomid": 21452505,
+          "title": "<em class=\"keyword\">点歌</em>深夜电台直播",
+          "cover": "//i0.hdslb.com/bfs/live/room1.jpg",
+          "uname": "深夜主播"
+        }
+      ]
+    }
+  }
+}

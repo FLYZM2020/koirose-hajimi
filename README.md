@@ -8,7 +8,15 @@ KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 
-本包仅调整扩展清单中的显示名称和对应翻译，保留 1.4.4 版的程序、权限和署名。部分内置界面可能仍显示「点歌台」。仓库不含源码。
+本包在原版点歌台基础上集成 QQ 音乐音源、网易云扫码登录/个人歌单与 B 站个人收藏夹，仅调整扩展清单中的显示名称和对应翻译，保留 1.4.4 版的权限和署名。部分内置界面可能仍显示「点歌台」。
+
+## 源码与编译
+
+仓库根目录已包含完整插件源码（`lib/`、`test/`、`manifest.json`、`pubspec.yaml`），可使用 [KoiROSE](https://github.com/KoiROSE-Open-Source/KoiROSE) 工具链直接离线编译：
+
+```bash
+dart /path/to/KoiROSE/tool/rosex.dart build . -o Hajimi-1.4.4.rosex
+```
 
 ## 致谢
 感谢 [KoiROSE-Open-Source/KoiROSE-Media-Station](https://github.com/KoiROSE-Open-Source/KoiROSE-Media-Station) 的开发者和贡献者，也感谢铭开源 [IIROSE-MEDIA-WEB](https://github.com/jingming295/IIROSE-MEDIA-WEB)。
