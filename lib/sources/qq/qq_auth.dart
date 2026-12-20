@@ -175,8 +175,20 @@ class QqAuthStore extends ChangeNotifier {
   }
 
   static Map<String, String> parseSetCookies(String? rawHeader) {
+    return parseSetCookiesForHost(rawHeader);
+  }
+
+  /// 解析 `Set-Cookie` 响应头，支持按目标域名（如 `graph.qq.com`）优先选取作用域匹配的 Cookie，
+  /// 避免跨子域（如 `ptlogin2.graph.qq.com`）或空值覆盖掉 `graph.qq.com` 的 `p_skey`。
+  static Map<String, String> parseSetCookiesForHost(
+    String? rawHeader, {
+    String? preferredDomain,
+  }) {
     final result = <String, String>{};
     if (rawHeader == null || rawHeader.isEmpty) return result;
+    final pref = preferredDomain?.trim().toLowerCase() ?? '';
+    final preferredKeys = <String>{};
+
     final normalized = rawHeader.replaceAll(
       RegExp(r',(?=\s*[A-Za-z0-9_.-]+=)'),
       '\n',
@@ -185,14 +197,46 @@ class QqAuthStore extends ChangeNotifier {
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
-      final firstPart = line.split(';').first.trim();
+      final segments = line.split(';');
+      final firstPart = segments.first.trim();
       final eq = firstPart.indexOf('=');
       if (eq <= 0) continue;
       final k = firstPart.substring(0, eq).trim();
       final v = firstPart.substring(eq + 1).trim();
-      if (k.isNotEmpty && v.isNotEmpty) {
-        result[k] = v;
+      if (k.isEmpty || v.isEmpty) continue;
+
+      String domain = '';
+      for (var j = 1; j < segments.length; j++) {
+        final attr = segments[j].trim();
+        final aEq = attr.indexOf('=');
+        if (aEq <= 0) continue;
+        final ak = attr.substring(0, aEq).trim().toLowerCase();
+        if (ak == 'domain') {
+          domain = attr.substring(aEq + 1).trim().toLowerCase();
+          if (domain.startsWith('.')) domain = domain.substring(1);
+          break;
+        }
       }
+
+      if (pref.isNotEmpty && domain.isNotEmpty) {
+        final matchesPref = pref == domain || pref.endsWith('.$domain');
+        if (!matchesPref) {
+          // 跳过明确属于其它子域（例如 ptlogin2.graph.qq.com）的 Cookie
+          continue;
+        }
+        final isExactPref = domain == pref;
+        if (isExactPref) {
+          result[k] = v;
+          preferredKeys.add(k);
+          continue;
+        }
+        if (preferredKeys.contains(k)) {
+          // 已有精确命中目标域名的同名 Cookie，不被更宽泛的父域覆盖
+          continue;
+        }
+      }
+
+      result[k] = v;
     }
     return result;
   }
@@ -364,15 +408,71 @@ class QqAuthStore extends ChangeNotifier {
     ui.toast('QQ 音乐已登录：${enriched.displayName}');
   }
 
+  static String _withNodirect1(String checkSigUrl) {
+    final re = RegExp(r'([?&])nodirect=[^&]*');
+    if (re.hasMatch(checkSigUrl)) {
+      return checkSigUrl.replaceFirstMapped(re, (Match m) => '${m.group(1)}nodirect=1');
+    }
+    return checkSigUrl.contains('?')
+        ? '$checkSigUrl&nodirect=1'
+        : '$checkSigUrl?nodirect=1';
+  }
+
+  static String _encodeFormBody(Map<String, String> params) {
+    final parts = <String>[];
+    params.forEach((String k, String v) {
+      parts.add('${Uri.encodeQueryComponent(k)}=${Uri.encodeQueryComponent(v)}');
+    });
+    return parts.join('&');
+  }
+
+  static String? _headerIgnoreCase(Map<String, String> headers, String name) {
+    final target = name.toLowerCase();
+    String? found;
+    headers.forEach((String k, String v) {
+      if (k.toLowerCase() == target) {
+        found = v;
+      }
+    });
+    return found;
+  }
+
+  static String _safeUrlSummary(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '-';
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.host.isEmpty) return '-';
+    return '${uri.host}${uri.path}';
+  }
+
+  static String _safeErrorSnippet(String body) {
+    final trimmed = body.trim();
+    if (trimmed.isEmpty) return '';
+    final titleMatch =
+        RegExp(r'<title[^>]*>([^<]{1,40})', caseSensitive: false)
+            .firstMatch(trimmed);
+    if (titleMatch != null) {
+      final title = titleMatch.group(1)!.trim();
+      if (title.isNotEmpty) return '，page=$title';
+    }
+    final errMatch = RegExp(
+      r'"(?:error_description|msg|message)"\s*:\s*"([^"]{1,40})"',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (errMatch != null) {
+      final msg = errMatch.group(1)!.trim();
+      if (msg.isNotEmpty) return '，msg=$msg';
+    }
+    return '';
+  }
+
   Future<QqSession> _completeQrExchange(
     String checkSigUrl, {
     String fallbackNickname = '',
   }) async {
-    // 强制 nodirect=1，避免 302 跳转导致响应头 Set-Cookie 中的 p_skey 丢失
-    final rawSigUri = Uri.parse(checkSigUrl);
-    final sigParams = Map<String, String>.from(rawSigUri.queryParameters);
-    sigParams['nodirect'] = '1';
-    final sigUri = rawSigUri.replace(queryParameters: sigParams);
+    // 强制 nodirect=1，避免 302 跳转导致响应头 Set-Cookie 中的 p_skey 丢失；
+    // 仅替换 nodirect 参数，保持 ptsigx / s_url 等原始编码字节不变。
+    final sigUri = Uri.parse(_withNodirect1(checkSigUrl));
 
     final sigResp = await net.get(
       sigUri,
@@ -382,8 +482,13 @@ class QqAuthStore extends ChangeNotifier {
       },
       timeout: const Duration(seconds: 15),
     );
-    final cookies = parseSetCookies(sigResp.headers['set-cookie']);
-    final pSkey = cookies['p_skey'] ?? cookies['skey'] ?? '';
+    final rawSetCookie = _headerIgnoreCase(sigResp.headers, 'set-cookie');
+    final cookies = parseSetCookiesForHost(
+      rawSetCookie,
+      preferredDomain: 'graph.qq.com',
+    );
+    final rawPskey = cookies['p_skey'] ?? '';
+    final pSkey = rawPskey.isNotEmpty ? rawPskey : (cookies['skey'] ?? '');
     if (pSkey.isEmpty) {
       final keys = cookies.keys.join(',');
       throw Exception(
@@ -393,39 +498,67 @@ class QqAuthStore extends ChangeNotifier {
 
     final gTk = hash33(pSkey, seed: 5381);
     final cookieHeader = _joinCookies(cookies);
-    final formBody = Uri(
-      queryParameters: <String, String>{
+    final authorizeReferer =
+        'https://graph.qq.com/oauth2.0/show?which=Login&display=pc'
+        '&response_type=code&client_id=$_qqClientId'
+        '&redirect_uri=${Uri.encodeQueryComponent(_qqRedirectUri)}';
+
+    // 依次尝试实时授权页参数（openapi=1010）与历史兼容参数（openapi=1010_1030 / update_auth=0）
+    final attempts = <List<String>>[
+      const <String>['get_user_info', '1010', '1'],
+      const <String>['get_user_info,get_app_friends', '1010_1030', '1'],
+      const <String>['get_user_info', '1010', '0'],
+    ];
+
+    String? code;
+    NetResponse? lastAuthResp;
+    for (var i = 0; i < attempts.length; i++) {
+      final spec = attempts[i];
+      final formBody = _encodeFormBody(<String, String>{
         'response_type': 'code',
         'client_id': _qqClientId,
         'redirect_uri': _qqRedirectUri,
-        'scope': 'get_user_info,get_app_friends',
+        'scope': spec[0],
         'state': 'state',
         'switch': '',
         'from_ptlogin': '1',
         'src': '1',
-        'update_auth': '1',
-        'openapi': '1010_1030',
+        'update_auth': spec[2],
+        'openapi': spec[1],
         'g_tk': '$gTk',
         'auth_time': '${DateTime.now().millisecondsSinceEpoch}',
         'ui': _randomUuid(),
-      },
-    ).query;
-    final authResp = await net.post(
-      Uri.parse('https://graph.qq.com/oauth2.0/authorize'),
-      headers: <String, String>{
-        'user-agent': _ua,
-        'referer': 'https://graph.qq.com/oauth2.0/show?which=Login&display=pc'
-            '&response_type=code&client_id=$_qqClientId',
-        'content-type': 'application/x-www-form-urlencoded',
-        'cookie': cookieHeader,
-      },
-      body: formBody,
-      timeout: const Duration(seconds: 15),
-    );
+      });
+      final authResp = await net.post(
+        Uri.parse('https://graph.qq.com/oauth2.0/authorize'),
+        headers: <String, String>{
+          'user-agent': _ua,
+          'origin': 'https://graph.qq.com',
+          'referer': authorizeReferer,
+          'content-type': 'application/x-www-form-urlencoded',
+          'cookie': cookieHeader,
+        },
+        body: formBody,
+        timeout: const Duration(seconds: 15),
+      );
+      lastAuthResp = authResp;
+      code = _extractOAuthCode(authResp);
+      if (code != null && code.isNotEmpty) break;
+    }
 
-    final code = _extractOAuthCode(authResp);
     if (code == null || code.isEmpty) {
-      throw Exception('未从 OAuth 跳转中提取到 code，请重试或改用 Cookie 登录');
+      final resp = lastAuthResp;
+      final status = resp?.status ?? 0;
+      final finalSummary = _safeUrlSummary('${resp?.finalUrl ?? ''}');
+      final locSummary =
+          _safeUrlSummary(_headerIgnoreCase(resp?.headers ?? const <String, String>{}, 'location') ?? '');
+      final snippet = _safeErrorSnippet(resp?.text ?? '');
+      final cookieKeys = cookies.keys.join(',');
+      throw Exception(
+        '未从 OAuth 跳转中提取到 code（HTTP $status，sig=${sigResp.status}，'
+        'hasPskey=${rawPskey.isNotEmpty}，final=$finalSummary，loc=$locSummary，'
+        'cookies=[$cookieKeys]$snippet），请重试或改用 Cookie 登录',
+      );
     }
 
     final payload = <String, Object?>{
@@ -529,11 +662,15 @@ class QqAuthStore extends ChangeNotifier {
   }
 
   String _randomUuid() {
-    const hex = '0123456789ABCDEF';
+    const hex = '0123456789abcdef';
     final buf = StringBuffer();
     for (var i = 0; i < 36; i++) {
       if (i == 8 || i == 13 || i == 18 || i == 23) {
         buf.write('-');
+      } else if (i == 14) {
+        buf.write('4');
+      } else if (i == 19) {
+        buf.write(hex[8 + _rng.nextInt(4)]);
       } else {
         buf.write(hex[_rng.nextInt(16)]);
       }
@@ -541,22 +678,33 @@ class QqAuthStore extends ChangeNotifier {
     return buf.toString();
   }
 
+  static String? _extractCodeFromString(String raw) {
+    if (raw.isEmpty) return null;
+    final direct =
+        RegExp(r'[?&#]code=([A-Za-z0-9_-]{6,})').firstMatch(raw);
+    if (direct != null) return direct.group(1);
+    final encoded = RegExp(
+      r'(?:%3[fF]|%26|%23)code%3[dD]([A-Za-z0-9_-]{6,})',
+    ).firstMatch(raw);
+    if (encoded != null) return encoded.group(1);
+    return null;
+  }
+
   static String? _extractOAuthCode(NetResponse resp) {
     final finalUri = resp.finalUrl;
     if (finalUri != null) {
       final fromQuery = finalUri.queryParameters['code'];
-      if (fromQuery != null && fromQuery.isNotEmpty) return fromQuery;
-      final m = RegExp(r'[?&]code=([A-Za-z0-9_-]+)').firstMatch('$finalUri');
-      if (m != null) return m.group(1);
+      if (fromQuery != null && fromQuery.length >= 6) return fromQuery;
+      final fromRaw = _extractCodeFromString('$finalUri');
+      if (fromRaw != null) return fromRaw;
     }
-    final loc = resp.headers['location'] ?? '';
+    final loc = _headerIgnoreCase(resp.headers, 'location') ?? '';
     if (loc.isNotEmpty) {
-      final m = RegExp(r'[?&]code=([A-Za-z0-9_-]+)').firstMatch(loc);
-      if (m != null) return m.group(1);
+      final fromLoc = _extractCodeFromString(loc);
+      if (fromLoc != null) return fromLoc;
     }
-    final bodyMatch =
-        RegExp(r'[?&]code=([A-Za-z0-9_-]+)').firstMatch(resp.text);
-    if (bodyMatch != null) return bodyMatch.group(1);
+    final fromBody = _extractCodeFromString(resp.text);
+    if (fromBody != null) return fromBody;
     return null;
   }
 
