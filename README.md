@@ -24,11 +24,11 @@ QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭�
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.8](https://github.com/FLYZM2020/koirose-hajimi/raw/refs/heads/main/Hajimi-1.4.8.rosex)，在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.8](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.8/Hajimi-1.4.8.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 
-本包在原版点歌台基础上集成 QQ 音乐音源、网易云扫码登录/个人歌单与 B 站个人收藏夹，保留 1.4.4 版的权限和署名。部分内置界面可能仍显示「点歌台」。
+本包在原版点歌台基础上集成 QQ 音乐音源、网易云扫码登录/个人歌单与 B 站个人收藏夹，保留原有权限类别与署名（1.4.8 起新增 `*.stream.tencentmusic.com`、`*.stream.qqmusic.qq.com` 两个流媒体域名白名单用于文件头校验）。部分内置界面可能仍显示「点歌台」。
 
 ## 源码与编译
 
