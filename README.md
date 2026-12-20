@@ -2,6 +2,13 @@
 
 KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，提供歌曲搜索、歌单浏览、收藏与批量点播。
 
+## 1.4.9 更新内容
+
+- **QQ 音乐 vkey 试听穿透与超时优化**：通道 1 返回 `RS02` 试听链时自动穿透尝试通道 2（`GetEVkey`）与通道 3（`CgiGetVkey`）获取同档完整直链；按单曲/批量预算收紧单次请求超时，减少高音质无权限或弱网时的超时跳过。
+- **MV 音轨校验增强**：支持 ISO BMFF 64 位扩展盒（`size == 1`），遇到大 `moov` 或非 faststart（`moov` 位于文件尾）的合法 MP4 时自动补拉对应切片确认音轨，降低误杀率；动态约束候选地址探测耗时以适配批量 3 秒预算。
+- **流媒体 CDN 校验完善**：扩展安全播放域名校验至 `*.qqmusic.qq.com` 与 `*.tc.qq.com`，同时对无关联 MV 的普通单曲也执行音频文件头校验，异常错误页自动降级下一音质。
+- **链接识别补全**：支持识别 QQ 音乐 MV 链接（PC/移动端）、数字 `songid` 与 `c6.y.qq.com` 分享短链，修正移动端单曲链接被 `id=` 参数误判为歌单的问题。
+
 ## 1.4.8 更新内容
 
 安卓从歌单或单曲转到关联 MV 时，默认将带音轨的 MP4 交给音乐播放器，只听声音。可在 QQ 音乐设置中关闭「安卓歌单 MV 使用音乐播放器」切回视频模式。通过 MV 搜索点播仍显示视频。
@@ -24,18 +31,18 @@ QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭�
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.8](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.8/Hajimi-1.4.8.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.9](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.9/Hajimi-1.4.9.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 
-本包在原版点歌台基础上集成 QQ 音乐音源、网易云扫码登录/个人歌单与 B 站个人收藏夹，保留原有权限类别与署名（1.4.8 起新增 `*.stream.tencentmusic.com`、`*.stream.qqmusic.qq.com` 两个流媒体域名白名单用于文件头校验）。部分内置界面可能仍显示「点歌台」。
+本包在原版点歌台基础上集成 QQ 音乐音源、网易云扫码登录/个人歌单与 B 站个人收藏夹，保留原有权限类别与署名（1.4.8+ 新增腾讯音乐流媒体域名白名单用于文件头校验，1.4.9 新增 `c6.y.qq.com`、`i.y.qq.com` 用于短链展开与移动端链接识别）。部分内置界面可能仍显示「点歌台」。
 
 ## 源码与编译
 
 仓库根目录已包含完整插件源码（`lib/`、`test/`、`manifest.json`、`pubspec.yaml`），可使用 [KoiROSE](https://github.com/KoiROSE-Open-Source/KoiROSE) 工具链直接离线编译：
 
 ```bash
-dart /path/to/KoiROSE/tool/rosex.dart build . -o Hajimi-1.4.8.rosex
+dart /path/to/KoiROSE/tool/rosex.dart build . -o Hajimi-1.4.9.rosex
 ```
 
 ## 致谢

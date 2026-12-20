@@ -319,4 +319,255 @@ void main() {
     await check;
     await tester.pump(const Duration(seconds: 1));
   });
+
+  test('通道 1 返回 RS02 试听链时穿透到通道 2 GetEVkey 拿到同档完整直链', () async {
+    final calls = <String>[];
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('ID3abcdefghijklmno'.codeUnits),
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      if (payload.containsKey('music.vkey.GetVkey')) {
+        calls.add('GetVkey');
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'music.vkey.GetVkey': {
+              'data': {
+                'sip': ['https://aqqmusic.tc.qq.com/'],
+                'midurlinfo': [
+                  {'purl': 'RS0200trial.mp3?vkey=trial'}
+                ]
+              }
+            }
+          }),
+        );
+      }
+      if (payload['req_0']?['method'] == 'CgiGetEVkey') {
+        calls.add('GetEVkey');
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'req_0': {
+              'data': {
+                'sip': ['https://aqqmusic.tc.qq.com/'],
+                'midurlinfo': [
+                  {'purl': 'M800full.mp3?vkey=full'}
+                ]
+              }
+            }
+          }),
+        );
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+    final storage = FakeStorageHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: FakeUiHost())
+      ..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      qualityProvider: () => '320',
+      includeLyricsProvider: () => false,
+    );
+    const noMvSong = MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: 'song_trial_bypass',
+      title: '测试穿透',
+      author: '歌手',
+      extra: {'mediaMid': 'song_trial_bypass'},
+    );
+    final req = await s.resolve(noMvSong);
+    expect(calls, ['GetVkey', 'GetEVkey']);
+    expect(req.url, 'https://aqqmusic.tc.qq.com/M800full.mp3?vkey=full');
+    expect(req.bitRate, 320);
+  });
+
+  test('无关联 MV 的单曲音频返回错误页时拒绝并降级到下一可用音质', () async {
+    final probedPaths = <String>[];
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        probedPaths.add(url.path);
+        if (url.path.contains('M800')) {
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            bytes: Uint8List.fromList('<html>403 forbidden</html>'.codeUnits),
+          );
+        }
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('ID3validmp3payload'.codeUnits),
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      final filenames =
+          (payload['music.vkey.GetVkey']?['param']?['filename'] as List?) ??
+              const [];
+      final fn = filenames.isNotEmpty ? filenames.first.toString() : '';
+      if (fn.startsWith('M800')) {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'music.vkey.GetVkey': {
+              'data': {
+                'midurlinfo': [
+                  {'purl': 'M800bad.mp3?vkey=1'}
+                ]
+              }
+            }
+          }),
+        );
+      }
+      if (fn.startsWith('M500')) {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'music.vkey.GetVkey': {
+              'data': {
+                'midurlinfo': [
+                  {'purl': 'M500good.mp3?vkey=2'}
+                ]
+              }
+            }
+          }),
+        );
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+    final storage = FakeStorageHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: FakeUiHost())
+      ..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      qualityProvider: () => '320',
+      includeLyricsProvider: () => false,
+    );
+    const noMvSong = MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: 'song_bad_320',
+      title: '降级测试',
+      author: '歌手',
+      extra: {'mediaMid': 'song_bad_320'},
+    );
+    final req = await s.resolve(noMvSong);
+    expect(probedPaths, ['/M800bad.mp3', '/M500good.mp3']);
+    expect(req.bitRate, 128);
+  });
+
+  test('非 faststart MP4（moov 位于文件尾）与 64 位扩展盒通过二次尾部 Range 确认音轨', () async {
+    List<int> box32(String name, List<int> data) {
+      final len = data.length + 8;
+      return [
+        (len >> 24) & 0xff,
+        (len >> 16) & 0xff,
+        (len >> 8) & 0xff,
+        len & 0xff,
+        ...name.codeUnits,
+        ...data,
+      ];
+    }
+
+    // 头部切片：ftyp + 64-bit largesize mdat（超出 256 KiB 切片）
+    final headBytes = Uint8List.fromList([
+      ...box32('ftyp', 'isom0000'.codeUnits),
+      0, 0, 0, 1, ...'mdat'.codeUnits,
+      0, 0, 0, 0, 0, 0x20, 0, 0, // largesize = 2 MiB
+      ...List.filled(64, 0x41),
+    ]);
+    // 尾部切片：mdat 尾部垃圾字节 + 结构合法的 moov(mvhd + trak/mdia/hdlr(soun))
+    final tailBytes = Uint8List.fromList([
+      ...List.filled(32, 0x55),
+      ...box32('moov', [
+        ...box32('mvhd', List.filled(16, 0)),
+        ...box32(
+          'trak',
+          box32(
+            'mdia',
+            box32('hdlr', [...List.filled(8, 0), ...'soun'.codeUnits]),
+          ),
+        ),
+      ]),
+    ]);
+    final ranges = <String>[];
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        final r = headers?['Range'] ?? '';
+        ranges.add(r);
+        if (r == 'bytes=0-262143') {
+          return NetResponse(
+            status: 206,
+            headers: const {'content-range': 'bytes 0-262143/2097152'},
+            bytes: headBytes,
+          );
+        }
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: tailBytes,
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      if (payload['req_0']?['method'] == 'GetMvUrls') {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'req_0': {
+              'data': {
+                vid: {
+                  'duration': 200,
+                  'mp4': [
+                    {
+                      'filetype': 30,
+                      'format': 264,
+                      'code': 0,
+                      'url': ['https://mv.music.tc.qq.com/tail_moov.mp4'],
+                    }
+                  ],
+                }
+              }
+            }
+          }),
+        );
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+    final storage = FakeStorageHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: FakeUiHost())
+      ..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      includeLyricsProvider: () => false,
+    );
+    final req = await s.resolve(const MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.mv,
+      mediaId: vid,
+      title: '尾部 moov MV',
+      author: '歌手',
+      isVideo: true,
+    ));
+    expect(req.url, 'https://mv.music.tc.qq.com/tail_moov.mp4');
+    expect(ranges, ['bytes=0-262143', 'bytes=1835008-2097151']);
+  });
 }

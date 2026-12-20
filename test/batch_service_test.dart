@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,13 @@ void main() {
           }
         }));
     final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('ID3abcdefghijklmno'.codeUnits),
+        );
+      }
       if (body.toString().contains('slow')) return lateLink.future;
       if (body.toString().contains('blocked'))
         return NetResponse(status: 200, headers: const {}, text: '{}');

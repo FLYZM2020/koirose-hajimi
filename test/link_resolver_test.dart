@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,8 @@ import 'package:media_station/sources/bilibili/bilibili_source.dart';
 import 'package:media_station/sources/link_resolver.dart';
 import 'package:media_station/sources/netease/netease_api.dart';
 import 'package:media_station/sources/netease/netease_source.dart';
+import 'package:media_station/sources/qq/qq_auth.dart';
+import 'package:media_station/sources/qq/qq_source.dart';
 import 'package:rose_ext/rose_ext.dart';
 
 import 'fake_host.dart';
@@ -282,6 +285,138 @@ void main() {
           throwsA(isA<UnsupportedLinkException>()),
         );
       }
+    });
+
+    test('QQ 音乐链接识别：MV、单曲（mid/songid）、歌单、分享短链且不把带 id= 的单曲误判为歌单',
+        () async {
+      final qqNet = FakeNetHost((method, url, headers, body, timeout) async {
+        if (url.host == 'c6.y.qq.com') {
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            finalUrl: Uri.parse(
+              'https://i.y.qq.com/v8/playsong.html?songid=97773&id=999999',
+            ),
+          );
+        }
+        if (url.host == 'u.y.qq.com' && body is String) {
+          final payload = jsonDecode(body) as Map;
+          final methodName = payload['req_0']?['method'];
+          if (methodName == 'get_video_info_batch') {
+            return NetResponse(
+              status: 200,
+              headers: const {},
+              text: jsonEncode({
+                'req_0': {
+                  'data': {
+                    'w0026q7f01a': {
+                      'name': '晴天 MV',
+                      'duration': 317,
+                      'cover_pic': 'https://y.gtimg.cn/mv.jpg',
+                      'singers': [
+                        {'name': '周杰伦'}
+                      ],
+                    }
+                  }
+                }
+              }),
+            );
+          }
+          if (methodName == 'CgiGetTrackInfo') {
+            final param = payload['req_0']['param'] as Map;
+            final isIdQuery = param.containsKey('ids');
+            return NetResponse(
+              status: 200,
+              headers: const {},
+              text: jsonEncode({
+                'req_0': {
+                  'data': {
+                    'tracks': [
+                      {
+                        'id': 97773,
+                        'mid': isIdQuery ? '0039MnYb0qxYhV' : param['mids'][0],
+                        'name': '晴天',
+                        'singer': [
+                          {'name': '周杰伦'}
+                        ],
+                        'interval': 269,
+                      }
+                    ]
+                  }
+                }
+              }),
+            );
+          }
+          if (methodName == 'uniform_get_Dissinfo') {
+            return NetResponse(
+              status: 200,
+              headers: const {},
+              text: jsonEncode({
+                'req_0': {
+                  'data': {
+                    'dirinfo': {'title': '经典歌单', 'host_nick': '测试'},
+                    'songlist': [
+                      {
+                        'mid': '0039MnYb0qxYhV',
+                        'name': '晴天',
+                        'singer': [
+                          {'name': '周杰伦'}
+                        ],
+                      }
+                    ],
+                  }
+                }
+              }),
+            );
+          }
+        }
+        return NetResponse(status: 404, headers: const {});
+      });
+
+      final storage = FakeStorageHost();
+      final auth = QqAuthStore(storage: storage, net: qqNet, ui: FakeUiHost())
+        ..load();
+      addTearDown(auth.dispose);
+      final qqSource = QqMusicSource(
+        net: qqNet,
+        storage: storage,
+        authStore: auth,
+      );
+      final qqResolver = LinkResolver(
+        net: qqNet,
+        media: mediaHost,
+        netease: NeteaseSource(api: NeteaseApi(net: qqNet, crypto: crypto)),
+        bilibili: BilibiliSource(api: BilibiliApi(net: qqNet, crypto: crypto)),
+        qq: qqSource,
+      );
+
+      // 1. QQ MV 链接（PC 与移动端）
+      final mv1 =
+          await qqResolver.resolve('https://y.qq.com/n/ryqq/mv/w0026q7f01a');
+      expect(mv1.label, 'QQ 音乐 MV');
+      expect(mv1.item!.kind, MediaItemKind.mv);
+      expect(mv1.item!.mediaId, 'w0026q7f01a');
+      expect(mv1.item!.title, '晴天 MV');
+      expect(mv1.item!.isVideo, isTrue);
+
+      final mv2 = await qqResolver.resolve(
+          'https://i.y.qq.com/n2/m/share/details/mv.html?vid=w0026q7f01a');
+      expect(mv2.item!.kind, MediaItemKind.mv);
+      expect(mv2.item!.mediaId, 'w0026q7f01a');
+
+      // 2. c6.y.qq.com 分享短链 -> 展开为带 songid & id 的移动端单曲页 -> 识别为单曲而非歌单
+      final shortSong =
+          await qqResolver.resolve('https://c6.y.qq.com/base/fcgi-bin/u?__=xyz');
+      expect(shortSong.isCollection, isFalse);
+      expect(shortSong.item!.kind, MediaItemKind.song);
+      expect(shortSong.item!.mediaId, '0039MnYb0qxYhV');
+
+      // 3. 移动端歌单页（taoge.html?id=...）正确识别为歌单
+      final pl = await qqResolver.resolve(
+          'https://i.y.qq.com/n2/m/share/details/taoge.html?id=123456789');
+      expect(pl.isCollection, isTrue);
+      expect(pl.item!.kind, MediaItemKind.playlist);
+      expect(pl.item!.mediaId, '123456789');
     });
   });
 }

@@ -495,22 +495,28 @@ class QqMusicSource implements MediaSource {
     );
   }
 
-  /// 按 songMid 获取单曲元数据（供链接识别器使用）。
+  /// 按 songMid（或纯数字 songId）获取单曲元数据（供链接识别器与缺失字段补全使用）。
   Future<MediaItem?> songDetailByMid(String songMid) async {
     final clean = songMid.trim();
     if (clean.isEmpty) return null;
+    final numericId = RegExp(r'^\d+$').hasMatch(clean) ? int.tryParse(clean) : null;
+    final param = <String, Object?>{
+      'types': <int>[0],
+      'ctx': 0,
+      'client': 1,
+      'modify_stamp': <int>[0],
+    };
+    if (numericId != null && numericId > 0) {
+      param['ids'] = <int>[numericId];
+    } else {
+      param['mids'] = <String>[clean];
+    }
     final payload = <String, Object?>{
       'comm': _genericComm(_session),
       'req_0': <String, Object?>{
         'module': 'music.trackInfo.UniformRuleCtrl',
         'method': 'CgiGetTrackInfo',
-        'param': <String, Object?>{
-          'types': <int>[0],
-          'mids': <String>[clean],
-          'ctx': 0,
-          'client': 1,
-          'modify_stamp': <int>[0],
-        },
+        'param': param,
       },
     };
     final resp = await net.post(
@@ -528,6 +534,72 @@ class QqMusicSource implements MediaSource {
       if (parsed.isNotEmpty) return parsed.first;
     }
     return null;
+  }
+
+  /// 按 vid 获取 QQ 音乐 MV 元数据（供链接识别器使用；元数据拉取失败时仍返回可点播条目）。
+  Future<MediaItem?> mvDetailByVid(String rawVid) async {
+    final vid = _vid(rawVid);
+    if (vid.isEmpty) return null;
+    var title = '';
+    var author = '';
+    var coverUrl = '';
+    var duration = 0;
+    try {
+      final payload = <String, Object?>{
+        'comm': _genericComm(_session),
+        'req_0': <String, Object?>{
+          'module': 'video.VideoDataServer',
+          'method': 'get_video_info_batch',
+          'param': <String, Object?>{
+            'vidlist': <String>[vid],
+            'required': <String>[
+              'vid',
+              'name',
+              'singers',
+              'cover_pic',
+              'duration',
+            ],
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(_session),
+        body: jsonEncode(payload),
+        timeout: const Duration(seconds: 8),
+      );
+      final root = _tryDecodeMap(resp.text);
+      final req0 = _asMap(root?['req_0']);
+      final data = _asMap(req0?['data']);
+      final info = _asMap(data?[vid]);
+      if (info != null) {
+        title = _cleanHtml('${info['name'] ?? info['title'] ?? ''}');
+        coverUrl = normalizeHttpsUrl('${info['cover_pic'] ?? info['pic'] ?? ''}');
+        duration = _toInt(info['duration']);
+        final singers = info['singers'];
+        if (singers is List) {
+          final names = <String>[];
+          for (var i = 0; i < singers.length; i++) {
+            final sMap = _asMap(singers[i]);
+            final sName = _cleanHtml('${sMap?['name'] ?? ''}');
+            if (sName.isNotEmpty) names.add(sName);
+          }
+          author = names.join(' / ');
+        }
+      }
+    } catch (_) {}
+
+    return MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.mv,
+      mediaId: vid,
+      title: title.isNotEmpty ? title : 'QQ 音乐 MV ($vid)',
+      author: author,
+      coverUrl: coverUrl,
+      websiteUrl: _mvPage(vid),
+      durationSec: duration > 0 ? duration : null,
+      isVideo: true,
+    );
   }
 
   @override
@@ -575,30 +647,125 @@ class QqMusicSource implements MediaSource {
     return items;
   }
 
+  static bool _isAllowedStreamHost(String host) {
+    final lower = host.toLowerCase();
+    return lower.endsWith('.stream.tencentmusic.com') ||
+        lower.endsWith('.stream.qqmusic.qq.com') ||
+        lower.endsWith('.qqmusic.qq.com') ||
+        lower.endsWith('.tc.qq.com');
+  }
+
+  static int? _parseContentRangeTotal(Map<String, String> headers) {
+    String? raw;
+    headers.forEach((String k, String v) {
+      if (k.toLowerCase() == 'content-range') {
+        raw = v;
+      }
+    });
+    if (raw == null || raw!.isEmpty) return null;
+    final match = RegExp(r'/(\d+)\s*$').firstMatch(raw!);
+    if (match == null) return null;
+    return int.tryParse(match.group(1)!);
+  }
+
+  static Duration _remainingBudget(DateTime? deadline, Duration fallback) {
+    if (deadline == null) return fallback;
+    final rem = deadline.difference(DateTime.now());
+    if (rem <= const Duration(milliseconds: 200)) {
+      return const Duration(milliseconds: 200);
+    }
+    return rem < fallback ? rem : fallback;
+  }
+
   // Re-resolve on each play. The CDN query string expires.
   // Only probe public QQ playback hosts. Never send account headers to a CDN.
-  Future<bool> _readable(String link, bool mv) async {
+  Future<bool> _readable(
+    String link,
+    bool mv, {
+    Duration timeout = const Duration(milliseconds: 1500),
+    bool Function()? stopped,
+    DateTime? deadline,
+  }) async {
     final uri = Uri.tryParse(link);
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.userInfo.isNotEmpty ||
-        !(uri.host.endsWith('.stream.tencentmusic.com') ||
-            uri.host.endsWith('.stream.qqmusic.qq.com'))) return false;
+        !_isAllowedStreamHost(uri.host)) {
+      return false;
+    }
     try {
-      final response = await net.get(uri,
-          headers: {'Range': mv ? 'bytes=0-262143' : 'bytes=0-4095'},
-          type: NetResponseType.bytes,
-          timeout: const Duration(milliseconds: 1500));
+      final response = await net.get(
+        uri,
+        headers: <String, String>{
+          'Range': mv ? 'bytes=0-262143' : 'bytes=0-4095',
+        },
+        type: NetResponseType.bytes,
+        timeout: timeout,
+      );
       if (response.status != 206 && response.status != 200) return false;
-      return mv ? hasMvAudio(response.bytes) : hasSongAudio(response.bytes);
+      if (!mv) return hasSongAudio(response.bytes);
+
+      final probe = inspectMvHeader(response.bytes);
+      if (probe.status == MvHeaderStatus.hasAudio) return true;
+      if (probe.status == MvHeaderStatus.noAudio) return false;
+
+      // moov 位于文件尾部或超过前 256 KiB：在时间预算允许时补拉一次对应切片确认音轨
+      if (stopped != null && stopped()) return false;
+      if (deadline != null &&
+          deadline.difference(DateTime.now()) <=
+              const Duration(milliseconds: 250)) {
+        return false;
+      }
+
+      final secondTimeout = _remainingBudget(deadline, timeout);
+      if (probe.moovOffset != null) {
+        final start = probe.moovOffset!;
+        final capEnd = start + 1048575; // 最多补拉 1 MiB 的 moov
+        final endByte =
+            (probe.moovEnd != null && probe.moovEnd! - 1 < capEnd)
+                ? probe.moovEnd! - 1
+                : capEnd;
+        if (endByte <= start) return false;
+        final resp2 = await net.get(
+          uri,
+          headers: <String, String>{'Range': 'bytes=$start-$endByte'},
+          type: NetResponseType.bytes,
+          timeout: secondTimeout,
+        );
+        if (resp2.status != 206 && resp2.status != 200) return false;
+        return hasMoovBoxAudio(resp2.bytes);
+      }
+
+      final total = _parseContentRangeTotal(response.headers);
+      if (total != null && total <= response.bytes.length) {
+        return false;
+      }
+      final tailRange = (total != null && total > 262144)
+          ? 'bytes=${total - 262144}-${total - 1}'
+          : 'bytes=-262144';
+      final resp2 = await net.get(
+        uri,
+        headers: <String, String>{'Range': tailRange},
+        type: NetResponseType.bytes,
+        timeout: secondTimeout,
+      );
+      if (resp2.status != 206 && resp2.status != 200) return false;
+      return hasTailMoovAudio(resp2.bytes);
     } catch (_) {
       return false;
     }
   }
 
-  Future<MediaRequest> _resolveMv(MediaItem item, String vid, bool announce,
-      bool audioOnly, bool Function() stopped) async {
+  Future<MediaRequest> _resolveMv(
+    MediaItem item,
+    String vid,
+    bool announce,
+    bool audioOnly,
+    bool Function() stopped, {
+    Duration? linkBudget,
+  }) async {
     if (_vid(vid).isEmpty) throw const QqLinkUnavailable('QQ 音乐 MV 标识无效');
+    final deadline = linkBudget != null ? DateTime.now().add(linkBudget) : null;
     final session = _session;
     final payload = <String, Object?>{
       'comm': _pcComm(session),
@@ -620,10 +787,13 @@ class QqMusicSource implements MediaSource {
     };
     try {
       final resp = await net.post(
-          Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
-          headers: _pcHeaders(session, attachCookie: true),
-          body: jsonEncode(payload),
-          timeout: const Duration(seconds: 8));
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _pcHeaders(session, attachCookie: true),
+        body: jsonEncode(payload),
+        timeout: deadline != null
+            ? _remainingBudget(deadline, const Duration(milliseconds: 2200))
+            : const Duration(seconds: 8),
+      );
       final root = _tryDecodeMap(resp.text);
       final block = _asMap(root?['req_0']);
       final streams = _asMap(_asMap(block?['data'])?[vid]);
@@ -679,13 +849,23 @@ class QqMusicSource implements MediaSource {
       String best = '';
       for (var i = 0; i < urls.length && i < 3; i++) {
         if (stopped()) throw const QqLinkUnavailable('已停止点播');
-        if (await _readable(urls[i], true)) {
+        final probeTimeout = deadline != null
+            ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+            : const Duration(milliseconds: 1500);
+        if (await _readable(
+          urls[i],
+          true,
+          timeout: probeTimeout,
+          stopped: stopped,
+          deadline: deadline,
+        )) {
           best = urls[i];
           break;
         }
       }
-      if (best.isEmpty)
+      if (best.isEmpty) {
         throw const QqLinkUnavailable('无法从 QQ 音乐 MV 读取音轨，请检查网络或播放权限');
+      }
       final duration = _toInt(streams?['duration']);
       return MediaRequest(
         url: best,
@@ -722,17 +902,20 @@ class QqMusicSource implements MediaSource {
     if (!video && !(vid.isNotEmpty && item.extra['mvOnly'] == true)) {
       var expired = false;
       var ready = false;
-      final audio = _resolveAudio(item,
-          announce: announce,
-          onVideo: (String id) {
-            if (!expired) vid = id;
-          },
-          onLinkReady: linkBudget == null
-              ? null
-              : () {
-                  ready = true;
-                },
-          expired: () => expired || stopped());
+      final audio = _resolveAudio(
+        item,
+        announce: announce,
+        linkBudget: linkBudget,
+        onVideo: (String id) {
+          if (!expired) vid = id;
+        },
+        onLinkReady: linkBudget == null
+            ? null
+            : () {
+                ready = true;
+              },
+        expired: () => expired || stopped(),
+      );
       try {
         if (linkBudget == null) return await audio;
         return await audio.timeout(linkBudget, onTimeout: () {
@@ -749,7 +932,13 @@ class QqMusicSource implements MediaSource {
     final audioOnly = !video && provider != null && provider();
     var mvExpired = false;
     final mv = _resolveMv(
-        item, vid, announce, audioOnly, () => mvExpired || stopped());
+      item,
+      vid,
+      announce,
+      audioOnly,
+      () => mvExpired || stopped(),
+      linkBudget: linkBudget,
+    );
     if (linkBudget == null) return mv;
     return mv.timeout(linkBudget, onTimeout: () {
       mvExpired = true;
@@ -760,10 +949,12 @@ class QqMusicSource implements MediaSource {
   Future<MediaRequest> _resolveAudio(
     MediaItem item, {
     required bool announce,
+    Duration? linkBudget,
     required void Function(String) onVideo,
     void Function()? onLinkReady,
     required bool Function() expired,
   }) async {
+    final deadline = linkBudget != null ? DateTime.now().add(linkBudget) : null;
     var effectiveExtra = item.extra;
     var mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
     if (mediaMid.isEmpty || effectiveExtra['lookupMv'] == true) {
@@ -797,19 +988,33 @@ class QqMusicSource implements MediaSource {
     for (var i = 0; i < chain.length; i++) {
       final spec = chain[i];
       if (expired()) throw const QqLinkUnavailable('解析超时');
+      final vkeyTimeout = deadline != null
+          ? _remainingBudget(deadline, const Duration(milliseconds: 1500))
+          : const Duration(seconds: 6);
       final url = await _requestVkeyUrl(
         expired: expired,
         songMid: item.mediaId,
         singleFilename: spec.buildSingleFilename(resolvedMid),
         doubleFilename: spec.buildDoubleFilename(resolvedMid),
+        requestTimeout: vkeyTimeout,
+        onTrial: () {
+          onlyTrial = true;
+        },
       );
       if (url != null && url.isNotEmpty) {
-        if (_isTrialUrl(url)) {
-          onlyTrial = true;
+        if (expired()) throw const QqLinkUnavailable('解析超时');
+        final probeTimeout = deadline != null
+            ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
+            : const Duration(milliseconds: 1500);
+        if (!await _readable(
+          url,
+          false,
+          timeout: probeTimeout,
+          stopped: expired,
+          deadline: deadline,
+        )) {
           continue;
         }
-        if (expired()) throw const QqLinkUnavailable('解析超时');
-        if (vid.isNotEmpty && !await _readable(url, false)) continue;
         resolvedUrl = url;
         resolvedSpec = spec;
         break;
@@ -858,10 +1063,13 @@ class QqMusicSource implements MediaSource {
     required String songMid,
     required String singleFilename,
     required String doubleFilename,
+    Duration requestTimeout = const Duration(seconds: 6),
     bool Function()? expired,
+    void Function()? onTrial,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
+    var sawTrial = false;
 
     // 通道 1：PC UrlGetVkey（双 media_mid）
     try {
@@ -886,15 +1094,21 @@ class QqMusicSource implements MediaSource {
         Uri.parse('https://u6.y.qq.com/cgi-bin/musicu.fcg'),
         headers: _pcHeaders(s, attachCookie: s != null),
         body: jsonEncode(payload),
-        timeout: const Duration(seconds: 12),
+        timeout: requestTimeout,
       );
       final url =
           _extractVkeyUrl(_tryDecodeMap(resp.text), 'music.vkey.GetVkey');
-      if (url != null && url.isNotEmpty) return url;
+      if (url != null && url.isNotEmpty) {
+        if (_isTrialUrl(url)) {
+          sawTrial = true;
+        } else {
+          return url;
+        }
+      }
     } catch (_) {}
 
     if (expired != null && expired()) return null;
-    // 通道 2：GetEVkey / CgiGetEVkey（单 media_mid，可绕过部分 104003 无直链）
+    // 通道 2：GetEVkey / CgiGetEVkey（单 media_mid，可绕过部分 104003 无直链或试听回退）
     try {
       final evComm = <String, Object?>{
         'ct': 24,
@@ -926,10 +1140,16 @@ class QqMusicSource implements MediaSource {
         Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
         headers: _genericHeaders(s),
         body: jsonEncode(payload),
-        timeout: const Duration(seconds: 12),
+        timeout: requestTimeout,
       );
       final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
-      if (url != null && url.isNotEmpty) return url;
+      if (url != null && url.isNotEmpty) {
+        if (_isTrialUrl(url)) {
+          sawTrial = true;
+        } else {
+          return url;
+        }
+      }
     } catch (_) {}
 
     if (expired != null && expired()) return null;
@@ -955,12 +1175,19 @@ class QqMusicSource implements MediaSource {
         Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
         headers: _genericHeaders(s),
         body: jsonEncode(payload),
-        timeout: const Duration(seconds: 12),
+        timeout: requestTimeout,
       );
       final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
-      if (url != null && url.isNotEmpty) return url;
+      if (url != null && url.isNotEmpty) {
+        if (_isTrialUrl(url)) {
+          sawTrial = true;
+        } else {
+          return url;
+        }
+      }
     } catch (_) {}
 
+    if (sawTrial && onTrial != null) onTrial();
     return null;
   }
 

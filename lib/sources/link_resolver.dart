@@ -92,7 +92,7 @@ class LinkResolver {
   );
 
   static final RegExp _bareHostUrlRegex = RegExp(
-    r'(?:(?:www|m|y|i\.y|live)\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv|qq\.com)/[^\s\u3000-\u303F\uFF00-\uFFEF<>]+',
+    r'(?:(?:www|m|y|i\.y|c\.y|c6\.y|live)\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv|qq\.com)/[^\s\u3000-\u303F\uFF00-\uFFEF<>]+',
     caseSensitive: false,
   );
 
@@ -222,9 +222,15 @@ class LinkResolver {
       throw UnsupportedLinkException(MediaStationL10n.t('链接格式无效'));
     }
 
-    // 短链展开（b23.tv / 163cn.tv）
+    // 短链展开（b23.tv / 163cn.tv / QQ 音乐 c6.y.qq.com 分享短链）
     final initialHost = uri.host.toLowerCase();
-    if (initialHost == 'b23.tv' || initialHost == '163cn.tv') {
+    final isQqShortLink = qq != null &&
+        (initialHost == 'c6.y.qq.com' ||
+            (initialHost == 'c.y.qq.com' &&
+                uri.path.toLowerCase().contains('/base/fcgi-bin/u')));
+    if (initialHost == 'b23.tv' ||
+        initialHost == '163cn.tv' ||
+        isQqShortLink) {
       final expanded = await _unshorten(uri);
       if (expanded != null) {
         uri = expanded;
@@ -384,8 +390,62 @@ class LinkResolver {
 
   Future<ResolvedLink> _resolveQqUri(Uri uri) async {
     final full = uri.toString();
-    final playlistMatch = RegExp(r'playlist/(\d+)').firstMatch(full) ??
-        RegExp(r'(?:disstid|id)=(\d{5,})').firstMatch(full);
+    final lowerPath = uri.path.toLowerCase();
+
+    // 1. QQ 音乐 MV（/n/ryqq/mv/<vid>、/n/yqq/mv/v/<vid>.html、share/details/mv.html?vid=<vid>）
+    final mvMatch = RegExp(
+          r'/mv/(?:v/)?([A-Za-z0-9_-]{5,64})(?:\.html|[/?#]|$)',
+          caseSensitive: false,
+        ).firstMatch(full) ??
+        (lowerPath.contains('mv')
+            ? RegExp(r'[?&](?:vid|v_id)=([A-Za-z0-9_-]{5,64})',
+                    caseSensitive: false)
+                .firstMatch(full)
+            : null);
+    if (mvMatch != null && mvMatch.groupCount >= 1) {
+      final vid = mvMatch.group(1)!;
+      final mv = await qq!.mvDetailByVid(vid);
+      if (mv == null) {
+        throw const UnsupportedLinkException('未找到这条 QQ 音乐 MV');
+      }
+      return ResolvedLink(
+        label: 'QQ 音乐 MV',
+        item: mv,
+      );
+    }
+
+    // 2. QQ 音乐单曲（优先于通用 id= 歌单匹配，避免移动端单曲参数被误判为歌单）
+    final songMatch = RegExp(
+          r'songDetail/([A-Za-z0-9]+)',
+          caseSensitive: false,
+        ).firstMatch(full) ??
+        RegExp(
+          r'/song/([A-Za-z0-9]+)(?:\.html|[/?#]|$)',
+          caseSensitive: false,
+        ).firstMatch(full) ??
+        RegExp(r'[?&]songmid=([A-Za-z0-9]+)', caseSensitive: false)
+            .firstMatch(full) ??
+        RegExp(r'[?&]songid=(\d+)', caseSensitive: false).firstMatch(full);
+    if (songMatch != null && songMatch.groupCount >= 1) {
+      final midOrId = songMatch.group(1)!;
+      final song = await qq!.songDetailByMid(midOrId);
+      if (song == null) {
+        throw const UnsupportedLinkException('未找到这首 QQ 音乐歌曲');
+      }
+      return ResolvedLink(
+        label: 'QQ 音乐单曲',
+        item: song,
+      );
+    }
+
+    // 3. QQ 音乐歌单（仅在明确歌单路径下匹配泛化 id= 参数）
+    final isPlaylistPath = lowerPath.contains('playlist') ||
+        lowerPath.contains('taoge') ||
+        lowerPath.contains('diss');
+    final playlistMatch = RegExp(r'playlist/(\d+)', caseSensitive: false)
+            .firstMatch(full) ??
+        RegExp(r'[?&]disstid=(\d+)', caseSensitive: false).firstMatch(full) ??
+        (isPlaylistPath ? RegExp(r'[?&]id=(\d{5,})').firstMatch(full) : null);
     if (playlistMatch != null && playlistMatch.groupCount >= 1) {
       final pid = playlistMatch.group(1)!;
       final detail = await qq!.playlistDetail(pid);
@@ -395,19 +455,7 @@ class LinkResolver {
         collection: detail,
       );
     }
-    final songMatch = RegExp(r'songDetail/([A-Za-z0-9]+)').firstMatch(full) ??
-        RegExp(r'songmid=([A-Za-z0-9]+)').firstMatch(full);
-    if (songMatch != null && songMatch.groupCount >= 1) {
-      final mid = songMatch.group(1)!;
-      final song = await qq!.songDetailByMid(mid);
-      if (song == null) {
-        throw const UnsupportedLinkException('未找到这首 QQ 音乐歌曲');
-      }
-      return ResolvedLink(
-        label: 'QQ 音乐单曲',
-        item: song,
-      );
-    }
+
     throw const UnsupportedLinkException('无法识别这条 QQ 音乐链接');
   }
 
