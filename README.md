@@ -2,6 +2,13 @@
 
 KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，提供歌曲搜索、歌单浏览、收藏与批量点播。
 
+## 1.4.11 更新内容
+
+- **修复 QQ 音乐歌单与「我喜欢」拉取不完整**：创建歌单改用新版 `PlaylistBaseRead` 主通道 + 旧版 `fcg_user_created_diss` 自动分页合并，保留 `dirid=201`「我喜欢」在 `tid=0` 时的内置入口并补充 `CgiGetDiss(dirid: 201)` 兜底；收藏歌单改用 `PlaylistFavRead` 与旧版收藏接口双通道分页补全，任一分组失败时给出提示。
+- **修复大歌单截断与网易云分页串台**：QQ 歌单详情支持 `song_begin` 循环分页拉取（每页 300 首，上限 9,000 首）与 `DissInfo.CgiGetDiss` 兜底，并限定详情页触底加载仅对网易云歌单生效。
+- **支持微信登录态 Cookie 与 `euin` 自动补全**：自动提取并持久化 `encrypt_uin`（`euin`），微信会话自动携带 `wxuin` / `login_type=2`。
+- **新增 QQ 音乐「每日推荐」**：接入「每日30首」与雷达/个性电台多级兜底链路，在 QQ 音乐搜索页顶部和「我的歌单」首位提供快捷入口。
+
 ## 1.4.10 更新内容
 
 - **修复 QQ 音乐扫码 OAuth 换码失败**：按目标域名精选 `graph.qq.com` 的 `p_skey` 与 Cookie，保持 `check_sig` 参数原始编码不变；修正 `switch=` 表单编码并补全 `Origin`/`Referer` 请求头；支持 `openapi=1010` / `1010_1030` / `update_auth=0` 自动回退，并增强 `code` 提取及安全诊断信息输出。
@@ -35,7 +42,7 @@ QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭�
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.10](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.10/Hajimi-1.4.10.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.11](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.11/Hajimi-1.4.11.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 

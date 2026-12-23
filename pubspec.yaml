@@ -1,6 +1,6 @@
 name: media_station
 description: KoiROSE 客户端第三方扩展：点歌台（网易云音乐、哔哩哔哩与 QQ 音乐搜索、歌单、收藏、批量点播与自动续播）。
-version: 1.4.10
+version: 1.4.11
 publish_to: none
 
 environment:

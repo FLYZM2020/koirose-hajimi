@@ -188,9 +188,13 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
                               _activeCollection = null;
                             });
                           },
-                          onLoadMoreTracks: (List<String> ids) {
-                            return widget.netease.loadTracksByIds(ids);
-                          },
+                          onLoadMoreTracks:
+                              col.item.source == MediaSourceId.netease
+                                  ? (List<String> ids) {
+                                      return widget.netease
+                                          .loadTracksByIds(ids);
+                                    }
+                                  : null,
                         );
                       },
                     )
@@ -321,6 +325,11 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
       onLoadMyBiliFavorites: bAuth == null ? null : () => _searchController.loadMyBiliFavorites(mid: bAuth.account?.dedeUserId, uname: bAuth.uname),
       isQqLoggedIn: isQqLoggedIn,
       onTapQqLogin: onTapQqLogin,
+      onOpenQqDailyRecommend: widget.qq == null
+          ? null
+          : () => _openCollectionFor(
+                QqMusicSource.dailyRecommendPlaceholder(),
+              ),
       showFavoriteButton: true,
       isFavoriteFn: (MediaItem item) => widget.favoritesStore.hasItem(item),
       onToggleFavorite: _toggleFavorite,

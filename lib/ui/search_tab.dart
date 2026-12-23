@@ -25,6 +25,7 @@ class SearchTab extends StatefulWidget {
     this.onLoadMyBiliFavorites,
     this.isQqLoggedIn = false,
     this.onTapQqLogin,
+    this.onOpenQqDailyRecommend,
     this.showFavoriteButton = false,
     this.isFavoriteFn,
     this.onToggleFavorite,
@@ -42,6 +43,7 @@ class SearchTab extends StatefulWidget {
   final void Function()? onLoadMyBiliFavorites;
   final bool isQqLoggedIn;
   final void Function()? onTapQqLogin;
+  final void Function()? onOpenQqDailyRecommend;
   final bool showFavoriteButton;
   final bool Function(MediaItem item)? isFavoriteFn;
   final void Function(MediaItem item)? onToggleFavorite;
@@ -149,6 +151,14 @@ class _SearchTabState extends State<SearchTab> {
                     FilledButton.tonal(
                       onPressed: ctrl.loading ? null : ctrl.loadMyQqPlaylists,
                       child: const Text('我的歌单'),
+                    ),
+                  if (isQq &&
+                      widget.isQqLoggedIn &&
+                      widget.onOpenQqDailyRecommend != null)
+                    FilledButton.tonal(
+                      onPressed:
+                          ctrl.loading ? null : widget.onOpenQqDailyRecommend,
+                      child: const Text('每日推荐'),
                     ),
                   ..._buildTypeChips(ctrl),
                 ],

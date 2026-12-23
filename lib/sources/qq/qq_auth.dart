@@ -14,6 +14,7 @@ class QqSession {
     this.nickname = '',
     this.avatarUrl = '',
     this.refreshKey = '',
+    this.encryptUin = '',
   });
 
   final String musicId;
@@ -22,14 +23,24 @@ class QqSession {
   final String nickname;
   final String avatarUrl;
   final String refreshKey;
+  final String encryptUin;
 
   bool get isValid => musicId.isNotEmpty && musicKey.isNotEmpty;
 
   String get displayName => nickname.isNotEmpty ? nickname : 'QQ $musicId';
 
-  String toCookieHeader() =>
-      'uin=$musicId; qqmusic_uin=$musicId; qqmusic_key=$musicKey; '
-      'qm_keyst=$musicKey; tmeLoginType=$loginType';
+  String toCookieHeader() {
+    final parts = <String>[
+      if (loginType == 1) 'wxuin=$musicId' else 'uin=$musicId',
+      'qqmusic_uin=$musicId',
+      'qqmusic_key=$musicKey',
+      'qm_keyst=$musicKey',
+      'tmeLoginType=$loginType',
+      if (loginType == 1) 'login_type=2',
+      if (encryptUin.isNotEmpty) 'euin=$encryptUin',
+    ];
+    return parts.join('; ');
+  }
 
   Map<String, Object?> toJson() => <String, Object?>{
         'musicId': musicId,
@@ -38,6 +49,7 @@ class QqSession {
         'nickname': nickname,
         'avatarUrl': avatarUrl,
         'refreshKey': refreshKey,
+        'encryptUin': encryptUin,
       };
 
   static QqSession? fromJson(Object? raw) {
@@ -54,6 +66,8 @@ class QqSession {
       nickname: (raw['nickname'] ?? '').toString().trim(),
       avatarUrl: (raw['avatarUrl'] ?? '').toString().trim(),
       refreshKey: (raw['refreshKey'] ?? '').toString().trim(),
+      encryptUin:
+          (raw['encryptUin'] ?? raw['euin'] ?? '').toString().trim(),
     );
   }
 }
@@ -254,18 +268,31 @@ class QqAuthStore extends ChangeNotifier {
         map[k] = v;
       }
     }
+    final rawEuin = (map['euin'] ?? map['encrypt_uin'] ?? '').trim();
     var uin = map['uin'] ??
         map['qqmusic_uin'] ??
         map['p_uin'] ??
         map['wxuin'] ??
-        map['euin'] ??
-        '';
-    uin = uin.replaceFirst(RegExp(r'^[oO]0*'), '').trim();
+        rawEuin;
+    final isNumericOrO = RegExp(r'^[oO]?\d+$').hasMatch(uin.trim());
+    if (isNumericOrO) {
+      uin = uin.replaceFirst(RegExp(r'^[oO]0*'), '').trim();
+    } else {
+      uin = uin.trim();
+    }
     final key = map['qm_keyst'] ?? map['qqmusic_key'] ?? '';
     if (uin.isEmpty || key.isEmpty) return null;
     final loginType =
         (key.startsWith('W_X') || map.containsKey('wxuin')) ? 1 : 2;
-    return QqSession(musicId: uin, musicKey: key, loginType: loginType);
+    final euin = rawEuin.isNotEmpty
+        ? rawEuin
+        : (RegExp(r'^\d+$').hasMatch(uin) ? '' : uin);
+    return QqSession(
+      musicId: uin,
+      musicKey: key,
+      loginType: loginType,
+      encryptUin: euin,
+    );
   }
 
   /// 1. 申请 QQ 登录二维码图片与 `qrsig`。
@@ -604,6 +631,9 @@ class QqAuthStore extends ChangeNotifier {
       throw Exception('会话交换未返回有效凭据（code=${req0?['code']}）');
     }
     final refreshKey = '${data['refresh_key'] ?? ''}'.trim();
+    final encryptUin =
+        '${data['encrypt_uin'] ?? data['encryptUin'] ?? data['euin'] ?? ''}'
+            .trim();
     final nick =
         '${data['nick'] ?? data['nickname'] ?? fallbackNickname}'.trim();
     final avatar = '${data['headimgurl'] ?? data['headpic'] ?? ''}'.trim();
@@ -615,8 +645,22 @@ class QqAuthStore extends ChangeNotifier {
       nickname: nick,
       avatarUrl: _ensureHttps(avatar),
       refreshKey: refreshKey,
+      encryptUin: encryptUin,
     );
     return _fetchUserProfile(base);
+  }
+
+  /// 确保已获取当前账号的加密 UIN（`euin`），供新版 `musicu.fcg` 收藏歌单与我喜欢接口使用。
+  Future<String> ensureEncryptUin() async {
+    final s = _session;
+    if (s == null || !s.isValid) return '';
+    if (s.encryptUin.isNotEmpty) return s.encryptUin;
+    final enriched = await _fetchUserProfile(s);
+    if (enriched.encryptUin.isNotEmpty && enriched.encryptUin != s.encryptUin) {
+      await _saveSession(enriched);
+      return enriched.encryptUin;
+    }
+    return '';
   }
 
   Future<QqSession> _fetchUserProfile(QqSession session) async {
@@ -647,6 +691,8 @@ class QqAuthStore extends ChangeNotifier {
       if (creator != null) {
         final nick = (creator['nick'] ?? '').toString().trim();
         final headpic = (creator['headpic'] ?? '').toString().trim();
+        final euin =
+            (creator['encrypt_uin'] ?? creator['euin'] ?? '').toString().trim();
         return QqSession(
           musicId: session.musicId,
           musicKey: session.musicKey,
@@ -655,6 +701,7 @@ class QqAuthStore extends ChangeNotifier {
           avatarUrl:
               headpic.isNotEmpty ? _ensureHttps(headpic) : session.avatarUrl,
           refreshKey: session.refreshKey,
+          encryptUin: euin.isNotEmpty ? euin : session.encryptUin,
         );
       }
     } catch (_) {}
