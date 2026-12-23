@@ -31,7 +31,8 @@ class QqSession {
 
   String toCookieHeader() {
     final parts = <String>[
-      if (loginType == 1) 'wxuin=$musicId' else 'uin=$musicId',
+      'uin=$musicId',
+      if (loginType == 1) 'wxuin=$musicId',
       'qqmusic_uin=$musicId',
       'qqmusic_key=$musicKey',
       'qm_keyst=$musicKey',
@@ -650,6 +651,26 @@ class QqAuthStore extends ChangeNotifier {
     return _fetchUserProfile(base);
   }
 
+  /// 将外部接口返回的加密 UIN（`euin`）写回并持久化到当前会话。
+  Future<void> saveEncryptUin(String euin) async {
+    final clean = euin.trim();
+    final s = _session;
+    if (clean.isEmpty || s == null || !s.isValid || s.encryptUin == clean) {
+      return;
+    }
+    await _saveSession(
+      QqSession(
+        musicId: s.musicId,
+        musicKey: s.musicKey,
+        loginType: s.loginType,
+        nickname: s.nickname,
+        avatarUrl: s.avatarUrl,
+        refreshKey: s.refreshKey,
+        encryptUin: clean,
+      ),
+    );
+  }
+
   /// 确保已获取当前账号的加密 UIN（`euin`），供新版 `musicu.fcg` 收藏歌单与我喜欢接口使用。
   Future<String> ensureEncryptUin() async {
     final s = _session;
@@ -660,11 +681,51 @@ class QqAuthStore extends ChangeNotifier {
       await _saveSession(enriched);
       return enriched.encryptUin;
     }
+    final fromDiss = await _fetchEncryptUinFromCreatedDiss(s);
+    if (fromDiss.isNotEmpty) {
+      await saveEncryptUin(fromDiss);
+      return fromDiss;
+    }
     return '';
+  }
+
+  Future<String> _fetchEncryptUinFromCreatedDiss(QqSession session) async {
+    try {
+      final gTk = hash33(session.musicKey, seed: 5381);
+      final uri = Uri.parse(
+        'https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss',
+      ).replace(
+        queryParameters: <String, String>{
+          'hostuin': session.musicId,
+          'loginUin': session.musicId,
+          'sin': '0',
+          'size': '1',
+          'g_tk': '$gTk',
+          'format': 'json',
+          'inCharset': 'utf8',
+          'outCharset': 'utf-8',
+        },
+      );
+      final resp = await net.get(
+        uri,
+        headers: <String, String>{
+          'user-agent': _ua,
+          'referer': _yqqReferer,
+          'cookie': session.toCookieHeader(),
+        },
+        timeout: const Duration(seconds: 8),
+      );
+      final map = _tryDecodeMap(resp.text);
+      final data = _asMap(map?['data']);
+      return (data?['encrypt_uin'] ?? '').toString().trim();
+    } catch (_) {
+      return '';
+    }
   }
 
   Future<QqSession> _fetchUserProfile(QqSession session) async {
     try {
+      final gTk = hash33(session.musicKey, seed: 5381);
       final uri = Uri.parse(
         'https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg',
       ).replace(
@@ -672,6 +733,8 @@ class QqAuthStore extends ChangeNotifier {
           'format': 'json',
           'cid': '205360838',
           'userid': session.musicId,
+          'loginUin': session.musicId,
+          'g_tk': '$gTk',
           'reqfrom': '1',
           'reqtype': '0',
         },

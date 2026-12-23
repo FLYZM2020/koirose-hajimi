@@ -320,8 +320,10 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  test('通道 1 返回 RS02 试听链时穿透到通道 2 GetEVkey 拿到同档完整直链', () async {
+  test('通道 1 单次批量查全音质且用单倍 mediaMid，返回 RS02 试听链时穿透到通道 2 CgiGetVkey 并优先选用 stream 域名',
+      () async {
     final calls = <String>[];
+    List<Object?>? ch1Filenames;
     final net = FakeNetHost((method, url, headers, body, timeout) async {
       if (method == 'GET') {
         return NetResponse(
@@ -333,32 +335,50 @@ void main() {
       final payload = jsonDecode(body as String) as Map;
       if (payload.containsKey('music.vkey.GetVkey')) {
         calls.add('GetVkey');
+        ch1Filenames =
+            payload['music.vkey.GetVkey']['param']['filename'] as List<Object?>;
         return NetResponse(
           status: 200,
           headers: const {},
           text: jsonEncode({
             'music.vkey.GetVkey': {
               'data': {
-                'sip': ['https://aqqmusic.tc.qq.com/'],
+                'sip': [
+                  'http://aqqmusic.tc.qq.com/',
+                  'http://sjy6.stream.qqmusic.qq.com/',
+                ],
                 'midurlinfo': [
-                  {'purl': 'RS0200trial.mp3?vkey=trial'}
+                  {
+                    'filename': 'M800song_trial_bypass.mp3',
+                    'purl': 'RS0200trial.mp3?vkey=trial'
+                  },
+                  {
+                    'filename': 'M500song_trial_bypass.mp3',
+                    'purl': 'RS0200trial2.mp3?vkey=trial2'
+                  },
                 ]
               }
             }
           }),
         );
       }
-      if (payload['req_0']?['method'] == 'CgiGetEVkey') {
-        calls.add('GetEVkey');
+      if (payload['req_0']?['method'] == 'CgiGetVkey') {
+        calls.add('CgiGetVkey');
         return NetResponse(
           status: 200,
           headers: const {},
           text: jsonEncode({
             'req_0': {
               'data': {
-                'sip': ['https://aqqmusic.tc.qq.com/'],
+                'sip': [
+                  'http://aqqmusic.tc.qq.com/',
+                  'http://sjy6.stream.qqmusic.qq.com/',
+                ],
                 'midurlinfo': [
-                  {'purl': 'M800full.mp3?vkey=full'}
+                  {
+                    'filename': 'M800song_trial_bypass.mp3',
+                    'purl': 'M800full.mp3?vkey=full'
+                  }
                 ]
               }
             }
@@ -387,16 +407,25 @@ void main() {
       extra: {'mediaMid': 'song_trial_bypass'},
     );
     final req = await s.resolve(noMvSong);
-    expect(calls, ['GetVkey', 'GetEVkey']);
-    expect(req.url, 'https://aqqmusic.tc.qq.com/M800full.mp3?vkey=full');
+    expect(calls, ['GetVkey', 'CgiGetVkey']);
+    expect(ch1Filenames, [
+      'M800song_trial_bypass.mp3',
+      'M500song_trial_bypass.mp3',
+      'C400song_trial_bypass.m4a',
+    ]);
+    expect(req.url, 'https://sjy6.stream.qqmusic.qq.com/M800full.mp3?vkey=full');
     expect(req.bitRate, 320);
   });
 
-  test('无关联 MV 的单曲音频返回错误页时拒绝并降级到下一可用音质', () async {
+  test('无关联 MV 的单曲音频返回错误页时拒绝并降级到下一可用音质，探测抛异常时不误杀有效直链', () async {
     final probedPaths = <String>[];
+    var throwOnProbe = false;
     final net = FakeNetHost((method, url, headers, body, timeout) async {
       if (method == 'GET') {
         probedPaths.add(url.path);
+        if (throwOnProbe) {
+          throw Exception('sandbox blocked 302 redirect to edge IP');
+        }
         if (url.path.contains('M800')) {
           return NetResponse(
             status: 200,
@@ -411,11 +440,7 @@ void main() {
         );
       }
       final payload = jsonDecode(body as String) as Map;
-      final filenames =
-          (payload['music.vkey.GetVkey']?['param']?['filename'] as List?) ??
-              const [];
-      final fn = filenames.isNotEmpty ? filenames.first.toString() : '';
-      if (fn.startsWith('M800')) {
+      if (payload.containsKey('music.vkey.GetVkey')) {
         return NetResponse(
           status: 200,
           headers: const {},
@@ -423,22 +448,14 @@ void main() {
             'music.vkey.GetVkey': {
               'data': {
                 'midurlinfo': [
-                  {'purl': 'M800bad.mp3?vkey=1'}
-                ]
-              }
-            }
-          }),
-        );
-      }
-      if (fn.startsWith('M500')) {
-        return NetResponse(
-          status: 200,
-          headers: const {},
-          text: jsonEncode({
-            'music.vkey.GetVkey': {
-              'data': {
-                'midurlinfo': [
-                  {'purl': 'M500good.mp3?vkey=2'}
+                  {
+                    'filename': 'M800song_bad_320.mp3',
+                    'purl': 'M800bad.mp3?vkey=1'
+                  },
+                  {
+                    'filename': 'M500song_bad_320.mp3',
+                    'purl': 'M500good.mp3?vkey=2'
+                  },
                 ]
               }
             }
@@ -469,6 +486,13 @@ void main() {
     final req = await s.resolve(noMvSong);
     expect(probedPaths, ['/M800bad.mp3', '/M500good.mp3']);
     expect(req.bitRate, 128);
+
+    // 探测因沙箱重定向或短超时抛出异常时，不误杀有效 vkey 直链
+    probedPaths.clear();
+    throwOnProbe = true;
+    final req2 = await s.resolve(noMvSong);
+    expect(req2.url, contains('M800bad.mp3?vkey=1'));
+    expect(req2.bitRate, 320);
   });
 
   test('非 faststart MP4（moov 位于文件尾）与 64 位扩展盒通过二次尾部 Range 确认音轨', () async {

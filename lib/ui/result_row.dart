@@ -15,6 +15,7 @@ class MediaResultRow extends StatelessWidget {
     required this.onPrimaryTap,
     this.showDivider = false,
     this.showKindBadge = false,
+    this.showSourceBadge = false,
     this.showFavoriteButton = false,
     this.isFavorite = false,
     this.onToggleFavorite,
@@ -25,6 +26,7 @@ class MediaResultRow extends StatelessWidget {
   final void Function() onPrimaryTap;
   final bool showDivider;
   final bool showKindBadge;
+  final bool showSourceBadge;
   final bool showFavoriteButton;
   final bool isFavorite;
   final void Function()? onToggleFavorite;
@@ -87,6 +89,120 @@ class MediaResultRow extends StatelessWidget {
     );
 
     final Widget primaryAction = _buildPrimaryAction(colors);
+    final showVip = item.source == MediaSourceId.qq &&
+        item.kind == MediaItemKind.song &&
+        item.fee > 0;
+    final sourceLabel = _sourceLabel(item.source);
+
+    final Widget mainContent = Row(
+      children: <Widget>[
+        thumb,
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (showVip) ...<Widget>[
+                    const SizedBox(width: 6),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.tertiaryContainer,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        child: Text(
+                          'VIP',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onTertiaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (showSourceBadge && sourceLabel.isNotEmpty) ...<Widget>[
+                    const SizedBox(width: 6),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.secondaryContainer,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Text(
+                          sourceLabel,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: colors.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (showKindBadge) ...<Widget>[
+                    const SizedBox(width: 6),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Text(
+                          _kindLabel(item.kind),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (subtitleText.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 2),
+                Text(
+                  subtitleText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -96,65 +212,17 @@ class MediaResultRow extends StatelessWidget {
           height: rowHeight,
           child: Row(
             children: <Widget>[
-              thumb,
-              const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: colors.onSurface,
-                            ),
-                          ),
+                child: item.isCollection
+                    ? InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: onPrimaryTap,
+                        child: SizedBox(
+                          height: rowHeight,
+                          child: mainContent,
                         ),
-                        if (showKindBadge) ...<Widget>[
-                          const SizedBox(width: 6),
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: colors.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              child: Text(
-                                _kindLabel(item.kind),
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (subtitleText.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitleText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                      )
+                    : mainContent,
               ),
               if (showFavoriteButton &&
                   item.isFavoritable &&
@@ -273,5 +341,12 @@ class MediaResultRow extends StatelessWidget {
     }
     if (kind == MediaItemKind.live) return MediaStationL10n.t('直播');
     return MediaStationL10n.t('单曲');
+  }
+
+  static String _sourceLabel(String source) {
+    if (source == MediaSourceId.netease) return MediaStationL10n.t('网易云');
+    if (source == MediaSourceId.bilibili) return 'B站';
+    if (source == MediaSourceId.qq) return 'QQ';
+    return '';
   }
 }

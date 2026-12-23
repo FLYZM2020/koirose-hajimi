@@ -99,7 +99,7 @@ class _LinkTabState extends State<LinkTab> {
       final rawMsg = e.toString();
       final msg = (rawMsg == '暂不支持这个网站的链接' ||
               rawMsg == MediaStationL10n.t('暂不支持这个网站的链接'))
-          ? MediaStationL10n.t('暂不支持这个网站的链接。支持网易云、哔哩哔哩与媒体直链')
+          ? '暂不支持这个网站的链接。支持网易云、QQ 音乐、哔哩哔哩与媒体直链'
           : rawMsg;
       setState(() {
         _resolving = false;
@@ -162,7 +162,7 @@ class _LinkTabState extends State<LinkTab> {
           child: RoseInlineActionField(
             controller: _urlController,
             autofocus: true,
-            hintText: MediaStationL10n.t('粘贴网易云、哔哩哔哩链接或媒体直链'),
+            hintText: '粘贴网易云、QQ 音乐、哔哩哔哩链接或媒体直链',
             actionLabel: MediaStationL10n.t('识别'),
             busy: _resolving,
             onAction: () => _resolve(_urlController.text),
@@ -190,37 +190,52 @@ class _LinkTabState extends State<LinkTab> {
           ),
         if (_resolved != null) _buildResolvedCard(colors, _resolved!),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Text(
-            MediaStationL10n.t(
-              '支持：网易云单曲、歌单、专辑、MV；哔哩哔哩视频与直播；mp3、mp4、m3u8 等直链。',
-            ),
+            '支持：网易云与 QQ 音乐（单曲、歌单、MV、短链）；哔哩哔哩视频与直播；mp3、mp4、m3u8 等直链。',
             style: TextStyle(
               fontSize: 12,
               color: colors.onSurfaceVariant,
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                RoseIcons.history,
-                size: 14,
-                color: colors.onSurfaceVariant,
+        ListenableBuilder(
+          listenable: widget.historyStore,
+          builder: (BuildContext context, Widget? _) {
+            final count = widget.historyStore.entries.length;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 12, 6),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    RoseIcons.history,
+                    size: 14,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      count > 0
+                          ? '${MediaStationL10n.t('最近点播')}（$count）'
+                          : MediaStationL10n.t('最近点播'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (count > 0)
+                    TextButton(
+                      onPressed: () {
+                        widget.historyStore.clear();
+                      },
+                      child: const Text('清空'),
+                    ),
+                ],
               ),
-              const SizedBox(width: 6),
-              Text(
-                MediaStationL10n.t('最近点播'),
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
         Expanded(
           child: Padding(
@@ -395,70 +410,78 @@ class _HistoryRow extends StatelessWidget {
                     ? MediaStationL10n.t('电台')
                     : MediaStationL10n.t('直链'))));
 
+    final metaText = entry.artist.isNotEmpty
+        ? '$sourceName · ${entry.artist}'
+        : sourceName;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         if (showDivider) Divider(height: 1, color: colors.outlineVariant),
-        SizedBox(
-          height: 52,
-          child: Row(
-            children: <Widget>[
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.primaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: Center(
-                    child: Icon(
-                      isVideo ? RoseIcons.videocam : RoseIcons.musicNote,
-                      size: 16,
-                      color: colors.onPrimaryContainer,
-                    ),
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onReplay,
+          child: SizedBox(
+            height: 52,
+            child: Row(
+              children: <Widget>[
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      entry.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: colors.onSurface),
-                    ),
-                    Text(
-                      sourceName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colors.onSurfaceVariant,
+                  child: SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Center(
+                      child: Icon(
+                        isVideo ? RoseIcons.videocam : RoseIcons.musicNote,
+                        size: 16,
+                        color: colors.onPrimaryContainer,
                       ),
                     ),
-                  ],
-                ),
-              ),
-              Tooltip(
-                message: MediaStationL10n.trf(
-                  '再次点播{title}',
-                  <String, String>{'title': entry.title},
-                ),
-                child: IconButton(
-                  icon: Icon(
-                    RoseIcons.playArrow,
-                    size: 18,
-                    color: colors.primary,
                   ),
-                  onPressed: onReplay,
                 ),
-              ),
-            ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        entry.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, color: colors.onSurface),
+                      ),
+                      Text(
+                        metaText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Tooltip(
+                  message: MediaStationL10n.trf(
+                    '再次点播{title}',
+                    <String, String>{'title': entry.title},
+                  ),
+                  child: IconButton(
+                    icon: Icon(
+                      RoseIcons.playArrow,
+                      size: 18,
+                      color: colors.primary,
+                    ),
+                    onPressed: onReplay,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ],

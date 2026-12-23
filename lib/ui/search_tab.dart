@@ -117,11 +117,8 @@ class _SearchTabState extends State<SearchTab> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Row(
                 children: <Widget>[
                   _SourceSegment(
                     source: ctrl.source,
@@ -129,40 +126,33 @@ class _SearchTabState extends State<SearchTab> {
                       ctrl.setSource(s);
                     },
                   ),
-                  if (isNetease &&
-                      widget.isNeteaseLoggedIn &&
-                      widget.onLoadMyNeteasePlaylists != null)
-                    FilledButton.tonal(
-                      onPressed: ctrl.loading
-                          ? null
-                          : widget.onLoadMyNeteasePlaylists,
-                      child: const Text('我的歌单'),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: _buildQuickActions(
+                          ctrl,
+                          isNetease: isNetease,
+                          isBili: isBili,
+                          isQq: isQq,
+                        ),
+                      ),
                     ),
-                  if (isBili &&
-                      widget.isBilibiliLoggedIn &&
-                      widget.onLoadMyBiliFavorites != null)
-                    FilledButton.tonal(
-                      onPressed: ctrl.loading
-                          ? null
-                          : widget.onLoadMyBiliFavorites,
-                      child: const Text('我的收藏'),
-                    ),
-                  if (isQq && widget.isQqLoggedIn)
-                    FilledButton.tonal(
-                      onPressed: ctrl.loading ? null : ctrl.loadMyQqPlaylists,
-                      child: const Text('我的歌单'),
-                    ),
-                  if (isQq &&
-                      widget.isQqLoggedIn &&
-                      widget.onOpenQqDailyRecommend != null)
-                    FilledButton.tonal(
-                      onPressed:
-                          ctrl.loading ? null : widget.onOpenQqDailyRecommend,
-                      child: const Text('每日推荐'),
-                    ),
-                  ..._buildTypeChips(ctrl),
+                  ),
                 ],
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: ctrl.isPersonalListMode
+                  ? _buildPersonalListBar(colors, ctrl)
+                  : SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: _buildTypeChips(ctrl),
+                      ),
+                    ),
             ),
             Expanded(
               child: Padding(
@@ -181,6 +171,104 @@ class _SearchTabState extends State<SearchTab> {
           ],
         );
       },
+    );
+  }
+
+  List<Widget> _buildQuickActions(
+    MediaSearchController ctrl, {
+    required bool isNetease,
+    required bool isBili,
+    required bool isQq,
+  }) {
+    final actions = <Widget>[];
+    if (isNetease &&
+        widget.isNeteaseLoggedIn &&
+        widget.onLoadMyNeteasePlaylists != null) {
+      actions.add(
+        FilledButton.tonal(
+          onPressed: ctrl.loading ? null : widget.onLoadMyNeteasePlaylists,
+          child: const Text('我的歌单'),
+        ),
+      );
+    }
+    if (isBili &&
+        widget.isBilibiliLoggedIn &&
+        widget.onLoadMyBiliFavorites != null) {
+      actions.add(
+        FilledButton.tonal(
+          onPressed: ctrl.loading ? null : widget.onLoadMyBiliFavorites,
+          child: const Text('我的收藏'),
+        ),
+      );
+    }
+    if (isQq && widget.isQqLoggedIn) {
+      actions.add(
+        FilledButton.tonal(
+          onPressed: ctrl.loading ? null : ctrl.loadMyQqPlaylists,
+          child: const Text('我的歌单'),
+        ),
+      );
+      if (widget.onOpenQqDailyRecommend != null) {
+        actions.add(const SizedBox(width: 6));
+        actions.add(
+          FilledButton.tonal(
+            onPressed: ctrl.loading ? null : widget.onOpenQqDailyRecommend,
+            child: const Text('每日推荐'),
+          ),
+        );
+      }
+    }
+    return actions;
+  }
+
+  Widget _buildPersonalListBar(RoseColors colors, MediaSearchController ctrl) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              RoseIcons.libraryMusic,
+              size: 16,
+              color: colors.primary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                ctrl.loading
+                    ? '${ctrl.listModeLabel} · 加载中…'
+                    : '${ctrl.listModeLabel} · 共 ${ctrl.totalCount} 项',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: '刷新',
+              child: IconButton(
+                icon: Icon(
+                  RoseIcons.refresh,
+                  size: 16,
+                  color: colors.onSurfaceVariant,
+                ),
+                onPressed: ctrl.loading ? null : ctrl.retry,
+              ),
+            ),
+            TextButton(
+              onPressed: ctrl.clearPersonalList,
+              child: const Text('返回搜索'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -238,20 +326,42 @@ class _SearchTabState extends State<SearchTab> {
     }
 
     if (!ctrl.hasSearched) {
+      final quickButtons = _buildQuickActions(
+        ctrl,
+        isNetease: ctrl.source == MediaSourceId.netease,
+        isBili: ctrl.source == MediaSourceId.bilibili,
+        isQq: ctrl.source == MediaSourceId.qq,
+      );
       return RoseEmptyState(
         icon: RoseIcons.search,
         title: MediaStationL10n.t('搜索歌曲、专辑、歌单或 MV，也可以直接粘贴链接'),
+        action: quickButtons.isEmpty
+            ? null
+            : Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: quickButtons,
+              ),
       );
     }
 
     final items = ctrl.currentPageItems;
     if (items.isEmpty) {
       return RoseEmptyState(
-        icon: RoseIcons.search,
-        title: MediaStationL10n.trf(
-          '没有找到“{keyword}”。换个关键词，或换一个来源试试',
-          <String, String>{'keyword': ctrl.keyword},
-        ),
+        icon: ctrl.isPersonalListMode ? RoseIcons.libraryMusic : RoseIcons.search,
+        title: ctrl.isPersonalListMode
+            ? '暂未拉取到个人歌单或收藏内容'
+            : MediaStationL10n.trf(
+                '没有找到“{keyword}”。换个关键词，或换一个来源试试',
+                <String, String>{'keyword': ctrl.keyword},
+              ),
+        action: ctrl.isPersonalListMode
+            ? OutlinedButton(
+                onPressed: ctrl.retry,
+                child: Text(MediaStationL10n.t('重试')),
+              )
+            : null,
       );
     }
 

@@ -32,7 +32,10 @@ class FavoritesTab extends StatefulWidget {
 class _FavoritesTabState extends State<FavoritesTab> {
   static const int _pageSize = 10;
 
+  final TextEditingController _searchController = TextEditingController();
   String _filterGroup = FavoriteFilterGroup.all;
+  String _platformFilter = '';
+  String _keyword = '';
   int _page = 1;
 
   @override
@@ -42,13 +45,23 @@ class _FavoritesTabState extends State<FavoritesTab> {
   }
 
   @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = RoseTheme.colorsOf(context);
     return ListenableBuilder(
       listenable: widget.favoritesStore,
       builder: (BuildContext context, Widget? _) {
         final totalActive = widget.favoritesStore.activeCount;
-        final filtered = widget.favoritesStore.query(filterGroup: _filterGroup);
+        final filtered = widget.favoritesStore.query(
+          platform: _platformFilter.isEmpty ? null : _platformFilter,
+          filterGroup: _filterGroup,
+          keyword: _keyword,
+        );
         final totalPages = filtered.isEmpty
             ? 1
             : ((filtered.length + _pageSize - 1) ~/ _pageSize);
@@ -64,15 +77,41 @@ class _FavoritesTabState extends State<FavoritesTab> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            if (totalActive > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: RoseSearchField(
+                  controller: _searchController,
+                  hintText: '搜索收藏的歌曲、歌单或歌手…',
+                  onChanged: (String v) {
+                    setState(() {
+                      _keyword = v;
+                      _page = 1;
+                    });
+                  },
+                  onClear: () {
+                    setState(() {
+                      _keyword = '';
+                      _page = 1;
+                    });
+                  },
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
               child: Row(
                 children: <Widget>[
                   Expanded(
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
-                        children: _buildFilterChips(),
+                        children: <Widget>[
+                          ..._buildFilterChips(),
+                          if (totalActive > 0) ...<Widget>[
+                            const SizedBox(width: 10),
+                            ..._buildPlatformChips(),
+                          ],
+                        ],
                       ),
                     ),
                   ),
@@ -102,6 +141,35 @@ class _FavoritesTabState extends State<FavoritesTab> {
         );
       },
     );
+  }
+
+  List<Widget> _buildPlatformChips() {
+    const specs = <List<String>>[
+      <String>['', '全平台'],
+      <String>[MediaSourceId.netease, '网易云'],
+      <String>[MediaSourceId.qq, 'QQ 音乐'],
+      <String>[MediaSourceId.bilibili, 'B站'],
+    ];
+    final out = <Widget>[];
+    for (var i = 0; i < specs.length; i++) {
+      final platform = specs[i][0];
+      final label = specs[i][1];
+      if (i > 0) out.add(const SizedBox(width: 6));
+      out.add(
+        ChoiceChip(
+          label: Text(label),
+          selected: _platformFilter == platform,
+          onSelected: (bool selected) {
+            if (!selected) return;
+            setState(() {
+              _platformFilter = platform;
+              _page = 1;
+            });
+          },
+        ),
+      );
+    }
+    return out;
   }
 
   List<Widget> _buildFilterChips() {
@@ -146,9 +214,26 @@ class _FavoritesTabState extends State<FavoritesTab> {
     }
 
     if (pageItems.isEmpty) {
+      final hasKw = _keyword.trim().isNotEmpty;
       return RoseEmptyState(
-        icon: RoseIcons.starBorder,
-        title: MediaStationL10n.t('当前分类下还没有收藏'),
+        icon: hasKw ? RoseIcons.search : RoseIcons.starBorder,
+        title: hasKw
+            ? '未找到匹配“${_keyword.trim()}”的收藏'
+            : MediaStationL10n.t('当前分类下还没有收藏'),
+        action: hasKw || _platformFilter.isNotEmpty
+            ? OutlinedButton(
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {
+                    _keyword = '';
+                    _platformFilter = '';
+                    _filterGroup = FavoriteFilterGroup.all;
+                    _page = 1;
+                  });
+                },
+                child: const Text('重置筛选'),
+              )
+            : null,
       );
     }
 
@@ -171,6 +256,7 @@ class _FavoritesTabState extends State<FavoritesTab> {
                 requestStatus: widget.requestService.statusOf(item),
                 showDivider: index > 0,
                 showKindBadge: true,
+                showSourceBadge: true,
                 showFavoriteButton: true,
                 isFavorite: true,
                 onToggleFavorite: () {

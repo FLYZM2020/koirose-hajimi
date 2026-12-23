@@ -70,6 +70,8 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
   String? _pendingLink;
   MediaCollectionDetail? _activeCollection;
   bool _openingCollection = false;
+  String _openingTitle = '';
+  int _openSeq = 0;
 
   @override
   void initState() {
@@ -138,8 +140,10 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
   }
 
   Future<void> _openCollectionFor(MediaItem item) async {
+    final seq = ++_openSeq;
     setState(() {
       _openingCollection = true;
+      _openingTitle = item.title;
     });
     try {
       final detail = item.source == MediaSourceId.bilibili
@@ -147,18 +151,59 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
           : (item.source == MediaSourceId.qq && widget.qq != null
               ? await widget.qq!.drillDown(item)
               : await widget.netease.drillDown(item));
-      if (!mounted) return;
+      if (!mounted || seq != _openSeq) return;
       setState(() {
         _openingCollection = false;
+        _openingTitle = '';
         _activeCollection = detail;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _openSeq) return;
       setState(() {
         _openingCollection = false;
+        _openingTitle = '';
       });
       widget.ctx.host.ui.toast(e.toString());
     }
+  }
+
+  Widget _buildOpeningOverlay(BuildContext context) {
+    final colors = RoseTheme.colorsOf(context);
+    final label = _openingTitle.isNotEmpty
+        ? '正在加载《$_openingTitle》…'
+        : '正在加载歌单曲目…';
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const CircularProgressIndicator(),
+          const SizedBox(height: 14),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: () {
+              _openSeq++;
+              setState(() {
+                _openingCollection = false;
+                _openingTitle = '';
+              });
+            },
+            child: Text(MediaStationL10n.t('返回')),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -167,14 +212,18 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
       listenable: MediaStationL10n.notifier,
       builder: (BuildContext context, Widget? _) {
         return SizedBox(
-          height: 520,
+          height: 540,
           child: _openingCollection
-              ? const Center(child: CircularProgressIndicator())
+              ? _buildOpeningOverlay(context)
               : _activeCollection != null
                   ? ListenableBuilder(
                       listenable: widget.favoritesStore,
                       builder: (BuildContext context, Widget? _) {
                         final col = _activeCollection!;
+                        final isQqDaily =
+                            col.item.source == MediaSourceId.qq &&
+                                col.item.mediaId ==
+                                    QqMusicSource.dailyRecommendId;
                         return CollectionPage(
                           key: const Key('media_station_collection'),
                           detail: col,
@@ -183,6 +232,11 @@ class _MediaStationDialogState extends State<MediaStationDialog> {
                           showFavoriteButton: col.item.isFavoritable,
                           isFavorite: widget.favoritesStore.hasItem(col.item),
                           onToggleFavorite: () => _toggleFavorite(col.item),
+                          onRefresh: isQqDaily
+                              ? () => _openCollectionFor(
+                                    QqMusicSource.dailyRecommendPlaceholder(),
+                                  )
+                              : null,
                           onBack: () {
                             setState(() {
                               _activeCollection = null;

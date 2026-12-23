@@ -16,6 +16,7 @@ class CollectionPage extends StatefulWidget {
     required this.batchService,
     required this.onBack,
     this.onLoadMoreTracks,
+    this.onRefresh,
     this.showFavoriteButton = false,
     this.isFavorite = false,
     this.onToggleFavorite,
@@ -26,6 +27,7 @@ class CollectionPage extends StatefulWidget {
   final BatchService batchService;
   final void Function() onBack;
   final Future<List<MediaItem>> Function(List<String> ids)? onLoadMoreTracks;
+  final void Function()? onRefresh;
   final bool showFavoriteButton;
   final bool isFavorite;
   final void Function()? onToggleFavorite;
@@ -37,6 +39,8 @@ class CollectionPage extends StatefulWidget {
 class _CollectionPageState extends State<CollectionPage> {
   late List<MediaItem> _tracks;
   final Set<String> _selectedKeys = <String>{};
+  final TextEditingController _filterController = TextEditingController();
+  String _filterQuery = '';
   bool _shuffle = false;
   bool _loadingMore = false;
 
@@ -50,6 +54,27 @@ class _CollectionPageState extends State<CollectionPage> {
         _selectedKeys.add(RequestService.trackKeyFor(t));
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _filterController.dispose();
+    super.dispose();
+  }
+
+  List<MediaItem> get _visibleTracks {
+    final kw = _filterQuery.trim().toLowerCase();
+    if (kw.isEmpty) return _tracks;
+    final out = <MediaItem>[];
+    for (var i = 0; i < _tracks.length; i++) {
+      final t = _tracks[i];
+      if (t.title.toLowerCase().contains(kw) ||
+          t.author.toLowerCase().contains(kw) ||
+          t.subtitle.toLowerCase().contains(kw)) {
+        out.add(t);
+      }
+    }
+    return out;
   }
 
   List<String> get _remainingIds {
@@ -191,12 +216,17 @@ class _CollectionPageState extends State<CollectionPage> {
     final remaining = _remainingIds;
     final selectedCount = _selectedTracks.length;
     final allSelected = _allPlayableSelected;
+    final visible = _visibleTracks;
+    final isFiltering = _filterQuery.trim().isNotEmpty;
+    if (isFiltering) {
+      metaParts.add('筛选 ${visible.length}/${_tracks.length}');
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Row(
             children: <Widget>[
               Tooltip(
@@ -275,6 +305,18 @@ class _CollectionPageState extends State<CollectionPage> {
                   ],
                 ),
               ),
+              if (widget.onRefresh != null)
+                Tooltip(
+                  message: '刷新',
+                  child: IconButton(
+                    icon: Icon(
+                      RoseIcons.refresh,
+                      size: 20,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    onPressed: widget.onRefresh,
+                  ),
+                ),
               if (widget.showFavoriteButton && widget.onToggleFavorite != null)
                 Tooltip(
                   message: widget.isFavorite
@@ -294,6 +336,24 @@ class _CollectionPageState extends State<CollectionPage> {
             ],
           ),
         ),
+        if (_tracks.length > 6)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: RoseSearchField(
+              controller: _filterController,
+              hintText: isVideo ? '搜索分 P 标题…' : '搜索歌单内的歌名或歌手…',
+              onChanged: (String v) {
+                setState(() {
+                  _filterQuery = v;
+                });
+              },
+              onClear: () {
+                setState(() {
+                  _filterQuery = '';
+                });
+              },
+            ),
+          ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -302,53 +362,72 @@ class _CollectionPageState extends State<CollectionPage> {
                 color: colors.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(16),
               ),
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
-                itemCount: _tracks.length +
-                    (remaining.isNotEmpty && widget.onLoadMoreTracks != null
-                        ? 1
-                        : 0),
-                itemBuilder: (BuildContext context, int index) {
-                  if (index >= _tracks.length) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Center(
-                        child: _loadingMore
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+              child: visible.isEmpty
+                  ? RoseEmptyState(
+                      icon: RoseIcons.search,
+                      title: isFiltering
+                          ? '当前列表内未找到“${_filterQuery.trim()}”'
+                          : '歌单暂无曲目',
+                    )
+                  : ListenableBuilder(
+                      listenable: widget.requestService,
+                      builder: (BuildContext context, Widget? _) {
+                        final showLoadMore = !isFiltering &&
+                            remaining.isNotEmpty &&
+                            widget.onLoadMoreTracks != null;
+                        return ListView.builder(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          itemCount: visible.length + (showLoadMore ? 1 : 0),
+                          itemBuilder: (BuildContext context, int index) {
+                            if (index >= visible.length) {
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                child: Center(
+                                  child: _loadingMore
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : TextButton(
+                                          onPressed: _loadMore,
+                                          child: Text(
+                                            MediaStationL10n.trf(
+                                              '加载更多（剩余 {count} 首）',
+                                              <String, String>{
+                                                'count': '${remaining.length}',
+                                              },
+                                            ),
+                                          ),
+                                        ),
                                 ),
-                              )
-                            : TextButton(
-                                onPressed: _loadMore,
-                                child: Text(
-                                  MediaStationL10n.trf(
-                                    '加载更多（剩余 {count} 首）',
-                                    <String, String>{
-                                      'count': '${remaining.length}',
-                                    },
-                                  ),
-                                ),
-                              ),
-                      ),
-                    );
-                  }
-                  final track = _tracks[index];
-                  final selected = !track.noCopyright &&
-                      _selectedKeys.contains(RequestService.trackKeyFor(track));
-                  return _SelectableTrackRow(
-                    track: track,
-                    selected: selected,
-                    showDivider: index > 0,
-                    onToggle: () => _toggleTrack(track),
-                  );
-                },
-              ),
+                              );
+                            }
+                            final track = visible[index];
+                            final selected = !track.noCopyright &&
+                                _selectedKeys
+                                    .contains(RequestService.trackKeyFor(track));
+                            return _SelectableTrackRow(
+                              track: track,
+                              selected: selected,
+                              requestStatus:
+                                  widget.requestService.statusOf(track),
+                              showDivider: index > 0,
+                              onToggle: () => _toggleTrack(track),
+                              onQuickRequest: () {
+                                widget.requestService.requestItem(track);
+                              },
+                            );
+                          },
+                        );
+                      },
+                    ),
             ),
           ),
         ),
@@ -492,75 +571,174 @@ class _SelectableTrackRow extends StatelessWidget {
   const _SelectableTrackRow({
     required this.track,
     required this.selected,
+    required this.requestStatus,
     required this.showDivider,
     required this.onToggle,
+    required this.onQuickRequest,
   });
 
   final MediaItem track;
   final bool selected;
+  final String requestStatus;
   final bool showDivider;
   final void Function() onToggle;
+  final void Function() onQuickRequest;
 
   @override
   Widget build(BuildContext context) {
     final colors = RoseTheme.colorsOf(context);
     final dur = formatDurationSec(track.durationSec);
+    final subParts = <String>[];
+    if (track.author.isNotEmpty) subParts.add(track.author);
+    if (track.subtitle.isNotEmpty && track.subtitle != track.title) {
+      subParts.add(track.subtitle);
+    }
+    final subText = subParts.join(' · ');
+    final showVip = track.source == MediaSourceId.qq &&
+        track.kind == MediaItemKind.song &&
+        track.fee > 0;
+    final isBusy = requestStatus == RequestStatus.busy;
+    final isErr = requestStatus == RequestStatus.error;
 
-    final Widget row = InkWell(
-      onTap: track.noCopyright ? null : onToggle,
-      child: SizedBox(
-        height: 46,
-        child: Row(
-          children: <Widget>[
-            Checkbox(
-              value: selected,
-              onChanged: track.noCopyright ? null : (bool? _) => onToggle(),
-            ),
-            Expanded(
-              child: Text(
-                track.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 14, color: colors.onSurface),
+    final Widget row = SizedBox(
+      height: subText.isNotEmpty ? 54 : 46,
+      child: Row(
+        children: <Widget>[
+          Checkbox(
+            value: selected,
+            onChanged: track.noCopyright ? null : (bool? _) => onToggle(),
+          ),
+          Expanded(
+            child: InkWell(
+              onTap: track.noCopyright ? null : onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ),
+                        if (showVip) ...<Widget>[
+                          const SizedBox(width: 6),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.tertiaryContainer,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              child: Text(
+                                'VIP',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.onTertiaryContainer,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (track.noCopyright) ...<Widget>[
+                          const SizedBox(width: 6),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              child: Text(
+                                MediaStationL10n.t('无版权'),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (subText.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 1),
+                      Text(
+                        subText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
-            if (track.noCopyright) ...<Widget>[
-              const SizedBox(width: 8),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  child: Text(
-                    MediaStationL10n.t('无版权'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: colors.onSurfaceVariant,
+          ),
+          if (dur.isNotEmpty) ...<Widget>[
+            const SizedBox(width: 6),
+            Text(
+              dur,
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if (!track.noCopyright) ...<Widget>[
+            const SizedBox(width: 4),
+            isBusy
+                ? const SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  )
+                : Tooltip(
+                    message: MediaStationL10n.trf(
+                      '点播{title}',
+                      <String, String>{'title': track.title},
+                    ),
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          isErr ? RoseIcons.error : RoseIcons.playArrow,
+                          size: 18,
+                          color: isErr ? colors.error : colors.primary,
+                        ),
+                        onPressed: onQuickRequest,
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ],
-            if (dur.isNotEmpty) ...<Widget>[
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: Text(
-                  dur,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
           ],
-        ),
+        ],
       ),
     );
 

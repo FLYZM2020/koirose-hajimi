@@ -22,8 +22,23 @@ class _QqQualitySpec {
   final int bitRate;
 
   String buildSingleFilename(String mediaMid) => '$prefix$mediaMid.$ext';
-  String buildDoubleFilename(String mediaMid) =>
-      '$prefix$mediaMid$mediaMid.$ext';
+}
+
+/// 音频直链 Range 探测结果常量（兼容 dart_eval，不使用 enum）。
+abstract final class _AudioProbeStatus {
+  static const int ok = 0;
+  static const int rejected = 1;
+  static const int inconclusive = 2;
+}
+
+class _QqVkeyCandidate {
+  const _QqVkeyCandidate({
+    required this.spec,
+    required this.url,
+  });
+
+  final _QqQualitySpec spec;
+  final String url;
 }
 
 /// QQ 音乐数据源（实现统一 [MediaSource] 接口，原生接入点歌台搜索、歌单、收藏、批量与链接识别）。
@@ -321,7 +336,7 @@ class QqMusicSource implements MediaSource {
       throw Exception('请先登录 QQ 音乐后再查看个人歌单');
     }
 
-    final euin = await authStore.ensureEncryptUin();
+    var euin = await authStore.ensureEncryptUin();
     final createdOut = <MediaItem>[];
     final favOut = <MediaItem>[];
     final seen = <String>{};
@@ -344,154 +359,170 @@ class QqMusicSource implements MediaSource {
       createdOut.add(item);
     }
 
-    // 1. 自建歌单 + 「我喜欢」——通道 A：新版 musicu.fcg（PlaylistBaseRead.GetPlaylistByUin）
-    try {
-      final uinParam =
-          RegExp(r'^\d+$').hasMatch(s.musicId) ? s.musicId : (euin.isNotEmpty ? euin : s.musicId);
-      final payload = <String, Object?>{
-        'comm': _genericComm(s),
-        'req_0': <String, Object?>{
-          'module': 'music.musicasset.PlaylistBaseRead',
-          'method': 'GetPlaylistByUin',
-          'param': <String, Object?>{'uin': uinParam},
-        },
-      };
-      final resp = await net.post(
-        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
-        headers: _genericHeaders(s),
-        body: jsonEncode(payload),
-        timeout: const Duration(seconds: 15),
-      );
-      final root = _tryDecodeMap(resp.text);
-      final req0 = _asMap(root?['req_0']);
-      final data = _asMap(req0?['data']);
-      final list = data?['v_playlist'];
-      if (_toInt(root?['code']) == 0 &&
-          _toInt(req0?['code']) == 0 &&
-          list is List) {
-        createdOk = true;
-        for (var i = 0; i < list.length; i++) {
-          final item = _asMap(list[i]);
-          if (item == null) continue;
-          if (item['invalid'] == true) continue;
-          final dirId = _toInt(item['dirId'] ?? item['dirid']);
-          if (dirId == 205) continue; // 跳过 QZone 背景音乐
-          final rawTid = '${item['tid'] ?? item['id'] ?? ''}'.trim();
-          final isLiked = dirId == 201;
-          final effectiveId =
-              (rawTid.isEmpty || rawTid == '0') ? (isLiked ? likedSongsId : '') : rawTid;
-          final name = _cleanHtml(
-            '${item['dirName'] ?? item['title'] ?? (isLiked ? '我喜欢' : '')}',
-          );
-          if (effectiveId.isEmpty || name.isEmpty) continue;
-          final cover = normalizeHttpsUrl(
-            '${item['picUrl'] ?? item['picurl'] ?? item['bigpicUrl'] ?? item['albumPicUrl'] ?? ''}',
-          );
-          final author = _cleanHtml('${item['nick'] ?? s.displayName}');
-          addCreatedItem(
-            MediaItem(
-              source: MediaSourceId.qq,
-              kind: MediaItemKind.playlist,
-              mediaId: effectiveId,
-              title: name,
-              author: author.isNotEmpty ? author : s.displayName,
-              coverUrl: cover,
-              websiteUrl: effectiveId == likedSongsId
-                  ? 'https://y.qq.com/'
-                  : Uri.https('y.qq.com', '/n/ryqq/playlist/$effectiveId')
-                      .toString(),
-              trackCount: _toInt(item['songNum'] ?? item['songnum']),
-              extra: <String, Object?>{
-                if (dirId > 0) 'dirId': dirId,
-              },
-            ),
-            isLiked: isLiked,
-          );
-        }
-      } else if (req0 != null) {
-        createdErr = Exception('自建歌单接口异常（code=${req0['code']}）');
-      }
-    } catch (e) {
-      createdErr = e;
-    }
-
-    // 1. 自建歌单 + 「我喜欢」——通道 B：旧版 c.y.qq.com（支持循环分页，补全遗漏）
-    try {
-      const pageSize = 100;
-      var sin = 0;
-      for (var page = 0; page < 20; page++) {
-        final uri = Uri.parse(
-          'https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss',
-        ).replace(
-          queryParameters: <String, String>{
-            'hostuin': s.musicId,
-            'sin': '$sin',
-            'size': '$pageSize',
-            'format': 'json',
-            'inCharset': 'utf8',
-            'outCharset': 'utf-8',
+    // 1. 自建歌单 + 「我喜欢」——通道 A：新版 musicu.fcg（PlaylistBaseRead.GetPlaylistByUin，仅接受纯数字 uin）
+    if (RegExp(r'^\d+$').hasMatch(s.musicId)) {
+      try {
+        final payload = <String, Object?>{
+          'comm': _genericComm(s),
+          'req_0': <String, Object?>{
+            'module': 'music.musicasset.PlaylistBaseRead',
+            'method': 'GetPlaylistByUin',
+            'param': <String, Object?>{'uin': s.musicId},
           },
-        );
-        final resp = await net.get(
-          uri,
-          headers: <String, String>{
-            'user-agent': _ua,
-            'referer': _yqqReferer,
-            'cookie': s.toCookieHeader(),
-          },
+        };
+        final resp = await net.post(
+          Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+          headers: _genericHeaders(s),
+          body: jsonEncode(payload),
           timeout: const Duration(seconds: 15),
         );
         final root = _tryDecodeMap(resp.text);
-        final code = _toInt(root?['code']);
-        if (code != 0) {
-          createdErr ??= Exception('QQ 音乐自建歌单返回异常（code=$code），请尝试重新登录');
-          break;
+        final req0 = _asMap(root?['req_0']);
+        final data = _asMap(req0?['data']);
+        final list = data?['v_playlist'];
+        if (_toInt(root?['code']) == 0 &&
+            _toInt(req0?['code']) == 0 &&
+            list is List) {
+          createdOk = true;
+          for (var i = 0; i < list.length; i++) {
+            final item = _asMap(list[i]);
+            if (item == null) continue;
+            if (item['invalid'] == true) continue;
+            final dirId = _toInt(item['dirId'] ?? item['dirid']);
+            if (dirId == 205) continue; // 跳过 QZone 背景音乐
+            final rawTid = '${item['tid'] ?? item['id'] ?? ''}'.trim();
+            final isLiked = dirId == 201;
+            final effectiveId = (rawTid.isEmpty || rawTid == '0')
+                ? (isLiked ? likedSongsId : '')
+                : rawTid;
+            final name = _cleanHtml(
+              '${item['dirName'] ?? item['title'] ?? (isLiked ? '我喜欢' : '')}',
+            );
+            if (effectiveId.isEmpty || name.isEmpty) continue;
+            final cover = normalizeHttpsUrl(
+              '${item['picUrl'] ?? item['picurl'] ?? item['bigpicUrl'] ?? item['albumPicUrl'] ?? ''}',
+            );
+            final author = _cleanHtml('${item['nick'] ?? s.displayName}');
+            addCreatedItem(
+              MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.playlist,
+                mediaId: effectiveId,
+                title: name,
+                author: author.isNotEmpty ? author : s.displayName,
+                coverUrl: cover,
+                websiteUrl: effectiveId == likedSongsId
+                    ? 'https://y.qq.com/'
+                    : Uri.https('y.qq.com', '/n/ryqq/playlist/$effectiveId')
+                        .toString(),
+                trackCount: _toInt(item['songNum'] ?? item['songnum']),
+                extra: <String, Object?>{
+                  'isOwn': true,
+                  if (dirId > 0) 'dirId': dirId,
+                },
+              ),
+              isLiked: isLiked,
+            );
+          }
+        } else if (req0 != null) {
+          createdErr = Exception('自建歌单接口异常（code=${req0['code']}）');
         }
-        createdOk = true;
-        final data = _asMap(root?['data']);
-        final dissList = data?['disslist'];
-        if (dissList is! List || dissList.isEmpty) break;
-        for (var i = 0; i < dissList.length; i++) {
-          final item = _asMap(dissList[i]);
-          if (item == null) continue;
-          final rawTid = '${item['tid'] ?? ''}'.trim();
-          final dirId = _toInt(item['dirid']);
-          if (dirId == 205) continue;
-          final isLiked = dirId == 201;
-          final effectiveId =
-              (rawTid.isEmpty || rawTid == '0') ? (isLiked ? likedSongsId : '') : rawTid;
-          final name = _cleanHtml(
-            '${item['diss_name'] ?? (isLiked ? '我喜欢' : '')}',
-          );
-          if (effectiveId.isEmpty || name.isEmpty) continue;
-          addCreatedItem(
-            MediaItem(
-              source: MediaSourceId.qq,
-              kind: MediaItemKind.playlist,
-              mediaId: effectiveId,
-              title: name,
-              author: s.displayName,
-              coverUrl: normalizeHttpsUrl('${item['diss_cover'] ?? ''}'),
-              websiteUrl: effectiveId == likedSongsId
-                  ? 'https://y.qq.com/'
-                  : Uri.https('y.qq.com', '/n/ryqq/playlist/$effectiveId')
-                      .toString(),
-              trackCount: _toInt(item['song_cnt']),
-              extra: <String, Object?>{
-                if (dirId > 0) 'dirId': dirId,
-              },
-            ),
-            isLiked: isLiked,
-          );
-        }
-        sin += dissList.length;
-        final total = _toInt(data?['total'] ?? data?['sum']);
-        if ((total > 0 && sin >= total) || dissList.length < pageSize) {
-          break;
-        }
+      } catch (e) {
+        createdErr = e;
       }
-    } catch (e) {
-      createdErr ??= e;
+    }
+
+    // 1. 自建歌单 + 「我喜欢」——通道 B：旧版 c.y.qq.com（通道 A 失败、缺少我喜欢或缺少 euin 时补齐，同时回收 encrypt_uin）
+    if (!createdOk || createdOut.isEmpty || !hasLiked || euin.isEmpty) {
+      try {
+        const pageSize = 100;
+        final gTk = QqAuthStore.hash33(s.musicKey, seed: 5381);
+        var sin = 0;
+        for (var page = 0; page < 20; page++) {
+          final uri = Uri.parse(
+            'https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss',
+          ).replace(
+            queryParameters: <String, String>{
+              'hostuin': s.musicId,
+              'loginUin': s.musicId,
+              'sin': '$sin',
+              'size': '$pageSize',
+              'g_tk': '$gTk',
+              'format': 'json',
+              'inCharset': 'utf8',
+              'outCharset': 'utf-8',
+            },
+          );
+          final resp = await net.get(
+            uri,
+            headers: <String, String>{
+              'user-agent': _ua,
+              'referer': _yqqReferer,
+              'cookie': s.toCookieHeader(),
+            },
+            timeout: const Duration(seconds: 15),
+          );
+          final root = _tryDecodeMap(resp.text);
+          final code = _toInt(root?['code']);
+          if (code != 0) {
+            createdErr ??= Exception('QQ 音乐自建歌单返回异常（code=$code），请尝试重新登录');
+            break;
+          }
+          createdOk = true;
+          final data = _asMap(root?['data']);
+          final foundEuin = (data?['encrypt_uin'] ?? '').toString().trim();
+          if (foundEuin.isNotEmpty && euin.isEmpty) {
+            euin = foundEuin;
+            await authStore.saveEncryptUin(foundEuin);
+          }
+          final dissList = data?['disslist'];
+          if (dissList is! List || dissList.isEmpty) break;
+          for (var i = 0; i < dissList.length; i++) {
+            final item = _asMap(dissList[i]);
+            if (item == null) continue;
+            final rawTid = '${item['tid'] ?? ''}'.trim();
+            final dirId = _toInt(item['dirid']);
+            if (dirId == 205) continue;
+            final isLiked = dirId == 201;
+            final effectiveId = (rawTid.isEmpty || rawTid == '0')
+                ? (isLiked ? likedSongsId : '')
+                : rawTid;
+            final name = _cleanHtml(
+              '${item['diss_name'] ?? (isLiked ? '我喜欢' : '')}',
+            );
+            if (effectiveId.isEmpty || name.isEmpty) continue;
+            addCreatedItem(
+              MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.playlist,
+                mediaId: effectiveId,
+                title: name,
+                author: s.displayName,
+                coverUrl: normalizeHttpsUrl('${item['diss_cover'] ?? ''}'),
+                websiteUrl: effectiveId == likedSongsId
+                    ? 'https://y.qq.com/'
+                    : Uri.https('y.qq.com', '/n/ryqq/playlist/$effectiveId')
+                        .toString(),
+                trackCount: _toInt(item['song_cnt']),
+                extra: <String, Object?>{
+                  'isOwn': true,
+                  if (dirId > 0) 'dirId': dirId,
+                },
+              ),
+              isLiked: isLiked,
+            );
+          }
+          sin += dissList.length;
+          // 注意：腾讯该接口返回字段拼写为 totoal
+          final total =
+              _toInt(data?['totoal'] ?? data?['total'] ?? data?['sum']);
+          if ((total > 0 && sin >= total) || dissList.length < pageSize) {
+            break;
+          }
+        }
+      } catch (e) {
+        createdErr ??= e;
+      }
     }
 
     // 1.5 「我喜欢」兜底探测：若上述两个通道均未返回 dirid=201，直接通过 CgiGetDiss(dirid=201) 探测
@@ -503,8 +534,9 @@ class QqMusicSource implements MediaSource {
           songBegin: 0,
           songNum: 1,
           encHostUin: euin,
+          isOwn: true,
         );
-        if (likedProbe != null) {
+        if (likedProbe != null && !_isDissPrivacyEmpty(likedProbe)) {
           final dirinfo = _asMap(likedProbe['dirinfo']);
           final totalNum = _toInt(
             likedProbe['total_song_num'] ??
@@ -531,7 +563,7 @@ class QqMusicSource implements MediaSource {
                     : Uri.https('y.qq.com', '/n/ryqq/playlist/$effectiveId')
                         .toString(),
                 trackCount: totalNum,
-                extra: const <String, Object?>{'dirId': 201},
+                extra: const <String, Object?>{'dirId': 201, 'isOwn': true},
               ),
               isLiked: true,
             );
@@ -540,148 +572,152 @@ class QqMusicSource implements MediaSource {
       } catch (_) {}
     }
 
-    // 2. 收藏的他人歌单——通道 A：新版 musicu.fcg（PlaylistFavRead.CgiGetPlaylistFavInfo，全量分页）
-    final favUin = euin.isNotEmpty ? euin : s.musicId;
-    try {
-      const pageSize = 50;
-      var offset = 0;
-      for (var page = 0; page < 20; page++) {
-        final payload = <String, Object?>{
-          'comm': _genericComm(s),
-          'req_0': <String, Object?>{
-            'module': 'music.musicasset.PlaylistFavRead',
-            'method': 'CgiGetPlaylistFavInfo',
-            'param': <String, Object?>{
-              'uin': favUin,
-              'offset': offset,
-              'size': pageSize,
+    // 2. 收藏的他人歌单——通道 A：新版 musicu.fcg（PlaylistFavRead.CgiGetPlaylistFavInfo，仅在有合法加密 euin 时调用，否则必报 80050）
+    if (euin.isNotEmpty && !RegExp(r'^\d+$').hasMatch(euin)) {
+      try {
+        const pageSize = 50;
+        var offset = 0;
+        for (var page = 0; page < 20; page++) {
+          final payload = <String, Object?>{
+            'comm': _genericComm(s),
+            'req_0': <String, Object?>{
+              'module': 'music.musicasset.PlaylistFavRead',
+              'method': 'CgiGetPlaylistFavInfo',
+              'param': <String, Object?>{
+                'uin': euin,
+                'offset': offset,
+                'size': pageSize,
+              },
             },
-          },
-        };
-        final resp = await net.post(
-          Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
-          headers: _genericHeaders(s),
-          body: jsonEncode(payload),
-          timeout: const Duration(seconds: 15),
-        );
-        final root = _tryDecodeMap(resp.text);
-        final req0 = _asMap(root?['req_0']);
-        final data = _asMap(req0?['data']);
-        if (_toInt(root?['code']) != 0 ||
-            _toInt(req0?['code']) != 0 ||
-            data == null) {
-          if (req0 != null) {
-            favErr = Exception('收藏歌单接口异常（code=${req0['code']}）');
+          };
+          final resp = await net.post(
+            Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+            headers: _genericHeaders(s),
+            body: jsonEncode(payload),
+            timeout: const Duration(seconds: 15),
+          );
+          final root = _tryDecodeMap(resp.text);
+          final req0 = _asMap(root?['req_0']);
+          final data = _asMap(req0?['data']);
+          if (_toInt(root?['code']) != 0 ||
+              _toInt(req0?['code']) != 0 ||
+              data == null) {
+            if (req0 != null) {
+              favErr = Exception('收藏歌单接口异常（code=${req0['code']}）');
+            }
+            break;
           }
-          break;
-        }
-        favOk = true;
-        final list = data['v_list'];
-        if (list is! List || list.isEmpty) break;
-        for (var i = 0; i < list.length; i++) {
-          final item = _asMap(list[i]);
-          if (item == null) continue;
-          final dissid =
-              '${item['tid'] ?? item['id'] ?? item['dissid'] ?? ''}'.trim();
-          final title = _cleanHtml(
-            '${item['title'] ?? item['dissname'] ?? item['name'] ?? ''}',
-          );
-          if (dissid.isEmpty || dissid == '0' || title.isEmpty) continue;
-          if (!seen.add(dissid)) continue;
-          favOut.add(
-            MediaItem(
-              source: MediaSourceId.qq,
-              kind: MediaItemKind.playlist,
-              mediaId: dissid,
-              title: title,
-              author: _cleanHtml('${item['nickname'] ?? item['nick'] ?? ''}'),
-              coverUrl: normalizeHttpsUrl(
-                '${item['picurl'] ?? item['logo'] ?? item['albumPicUrl'] ?? ''}',
+          favOk = true;
+          final list = data['v_list'];
+          if (list is! List || list.isEmpty) break;
+          for (var i = 0; i < list.length; i++) {
+            final item = _asMap(list[i]);
+            if (item == null) continue;
+            final dissid =
+                '${item['tid'] ?? item['id'] ?? item['dissid'] ?? ''}'.trim();
+            final title = _cleanHtml(
+              '${item['title'] ?? item['dissname'] ?? item['name'] ?? ''}',
+            );
+            if (dissid.isEmpty || dissid == '0' || title.isEmpty) continue;
+            if (!seen.add(dissid)) continue;
+            favOut.add(
+              MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.playlist,
+                mediaId: dissid,
+                title: title,
+                author: _cleanHtml('${item['nickname'] ?? item['nick'] ?? ''}'),
+                coverUrl: normalizeHttpsUrl(
+                  '${item['picurl'] ?? item['logo'] ?? item['albumPicUrl'] ?? ''}',
+                ),
+                websiteUrl:
+                    Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
+                trackCount: _toInt(item['songnum'] ?? item['songNum']),
               ),
-              websiteUrl:
-                  Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
-              trackCount: _toInt(item['songnum'] ?? item['songNum']),
-            ),
-          );
+            );
+          }
+          offset += list.length;
+          final hasMore = _toInt(data['hasmore']) != 0;
+          final total = _toInt(data['total']);
+          if (!hasMore && (total <= 0 || offset >= total)) break;
         }
-        offset += list.length;
-        final hasMore = _toInt(data['hasmore']) != 0;
-        final total = _toInt(data['total']);
-        if (!hasMore && (total <= 0 || offset >= total)) break;
+      } catch (e) {
+        favErr = e;
       }
-    } catch (e) {
-      favErr = e;
     }
 
-    // 2. 收藏的他人歌单——通道 B：旧版 c.y.qq.com（带 g_tk 与循环分页，作为回退与补全）
-    try {
-      const pageSize = 50;
-      final gTk = QqAuthStore.hash33(s.musicKey, seed: 5381);
-      var sin = 0;
-      for (var page = 0; page < 20; page++) {
-        final ein = sin + pageSize - 1;
-        final uri = Uri.parse(
-          'https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg',
-        ).replace(
-          queryParameters: <String, String>{
-            'ct': '20',
-            'cid': '205360956',
-            'userid': s.musicId,
-            'reqtype': '3',
-            'sin': '$sin',
-            'ein': '$ein',
-            'g_tk': '$gTk',
-            'format': 'json',
-          },
-        );
-        final resp = await net.get(
-          uri,
-          headers: <String, String>{
-            'user-agent': _ua,
-            'referer': _yqqReferer,
-            'cookie': s.toCookieHeader(),
-          },
-          timeout: const Duration(seconds: 15),
-        );
-        final root = _tryDecodeMap(resp.text);
-        final code = _toInt(root?['code']);
-        if (code != 0) {
-          favErr ??= Exception('QQ 音乐收藏歌单返回异常（code=$code），请尝试重新登录');
-          break;
-        }
-        favOk = true;
-        final data = _asMap(root?['data']);
-        final cdlist = data?['cdlist'];
-        if (cdlist is! List || cdlist.isEmpty) break;
-        for (var i = 0; i < cdlist.length; i++) {
-          final item = _asMap(cdlist[i]);
-          if (item == null) continue;
-          final dissid = '${item['dissid'] ?? ''}'.trim();
-          final title = _cleanHtml('${item['dissname'] ?? ''}');
-          if (dissid.isEmpty || dissid == '0' || title.isEmpty) continue;
-          if (!seen.add(dissid)) continue;
-          favOut.add(
-            MediaItem(
-              source: MediaSourceId.qq,
-              kind: MediaItemKind.playlist,
-              mediaId: dissid,
-              title: title,
-              author: _cleanHtml('${item['nickname'] ?? ''}'),
-              coverUrl: normalizeHttpsUrl('${item['logo'] ?? ''}'),
-              websiteUrl:
-                  Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
-              trackCount: _toInt(item['songnum']),
-            ),
+    // 2. 收藏的他人歌单——通道 B：旧版 c.y.qq.com（带 g_tk 与循环分页；当通道 A 不可用或返回空时启用）
+    if (!favOk || favOut.isEmpty) {
+      try {
+        const pageSize = 50;
+        final gTk = QqAuthStore.hash33(s.musicKey, seed: 5381);
+        var sin = 0;
+        for (var page = 0; page < 20; page++) {
+          final ein = sin + pageSize - 1;
+          final uri = Uri.parse(
+            'https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg',
+          ).replace(
+            queryParameters: <String, String>{
+              'ct': '20',
+              'cid': '205360956',
+              'userid': s.musicId,
+              'loginUin': s.musicId,
+              'reqtype': '3',
+              'sin': '$sin',
+              'ein': '$ein',
+              'g_tk': '$gTk',
+              'format': 'json',
+            },
           );
+          final resp = await net.get(
+            uri,
+            headers: <String, String>{
+              'user-agent': _ua,
+              'referer': _yqqReferer,
+              'cookie': s.toCookieHeader(),
+            },
+            timeout: const Duration(seconds: 15),
+          );
+          final root = _tryDecodeMap(resp.text);
+          final code = _toInt(root?['code']);
+          if (code != 0) {
+            favErr ??= Exception('QQ 音乐收藏歌单返回异常（code=$code），请尝试重新登录');
+            break;
+          }
+          favOk = true;
+          final data = _asMap(root?['data']);
+          final cdlist = data?['cdlist'];
+          if (cdlist is! List || cdlist.isEmpty) break;
+          for (var i = 0; i < cdlist.length; i++) {
+            final item = _asMap(cdlist[i]);
+            if (item == null) continue;
+            final dissid = '${item['dissid'] ?? ''}'.trim();
+            final title = _cleanHtml('${item['dissname'] ?? ''}');
+            if (dissid.isEmpty || dissid == '0' || title.isEmpty) continue;
+            if (!seen.add(dissid)) continue;
+            favOut.add(
+              MediaItem(
+                source: MediaSourceId.qq,
+                kind: MediaItemKind.playlist,
+                mediaId: dissid,
+                title: title,
+                author: _cleanHtml('${item['nickname'] ?? ''}'),
+                coverUrl: normalizeHttpsUrl('${item['logo'] ?? ''}'),
+                websiteUrl:
+                    Uri.https('y.qq.com', '/n/ryqq/playlist/$dissid').toString(),
+                trackCount: _toInt(item['songnum']),
+              ),
+            );
+          }
+          sin += cdlist.length;
+          final totalDiss = _toInt(data?['totaldiss'] ?? data?['total']);
+          if ((totalDiss > 0 && sin >= totalDiss) || cdlist.length < pageSize) {
+            break;
+          }
         }
-        sin += cdlist.length;
-        final totalDiss = _toInt(data?['totaldiss'] ?? data?['total']);
-        if ((totalDiss > 0 && sin >= totalDiss) || cdlist.length < pageSize) {
-          break;
-        }
+      } catch (e) {
+        favErr ??= e;
       }
-    } catch (e) {
-      favErr ??= e;
     }
 
     if (!createdOk && !favOk) {
@@ -940,7 +976,22 @@ class QqMusicSource implements MediaSource {
     throw Exception('暂未获取到 QQ 音乐每日推荐，请确认已登录并稍后重试');
   }
 
+  static bool _isDissPrivacyEmpty(Map<String, Object?> data) {
+    final songlist = data['songlist'];
+    final emptySongs = songlist is! List || songlist.isEmpty;
+    if (!emptySongs) return false;
+    final dirinfo = _asMap(data['dirinfo']);
+    final title = '${dirinfo?['title'] ?? ''}';
+    final total = _toInt(
+      data['total_song_num'] ?? dirinfo?['songnum'] ?? dirinfo?['song_cnt'],
+    );
+    return title.contains('设为隐私') || total > 0;
+  }
+
   /// 单页拉取歌单详情：支持 `uniform_get_Dissinfo` 主通道与 `DissInfo.CgiGetDiss` 回退通道。
+  ///
+  /// 注意：按 `disstid > 0` 查询时绝不混传 `dirid` 和 `enc_host_uin`（否则 QQ 服务端会无视 `disstid`
+  /// 按 `(enc_host_uin, dirid)` 返回当前用户的目录）；仅在 `disstid == 0` 或自有歌单隐私回退时按 `dirid` 查。
   Future<Map<String, Object?>?> _fetchDissPage({
     required int disstid,
     required int dirId,
@@ -948,8 +999,10 @@ class QqMusicSource implements MediaSource {
     required int songNum,
     String encHostUin = '',
     bool onlySonglist = false,
+    bool isOwn = false,
   }) async {
-    // 若 disstid == 0 且指定 dirId（如我喜欢 dirid=201 / 每日30首 dirid=202），直接使用 CgiGetDiss
+    Map<String, Object?>? privacyCandidate;
+
     if (disstid > 0) {
       try {
         final payload = <String, Object?>{
@@ -959,8 +1012,7 @@ class QqMusicSource implements MediaSource {
             'method': 'uniform_get_Dissinfo',
             'param': <String, Object?>{
               'disstid': disstid,
-              if (dirId > 0) 'dirid': dirId,
-              'enc_host_uin': encHostUin,
+              'enc_host_uin': '',
               'tag': onlySonglist ? 0 : 1,
               'userinfo': onlySonglist ? 0 : 1,
               'song_begin': songBegin,
@@ -981,30 +1033,41 @@ class QqMusicSource implements MediaSource {
         final data = _asMap(req0?['data']);
         if (data != null &&
             _toInt(root?['code']) == 0 &&
-            _toInt(req0?['code']) == 0) {
-          return data;
+            _toInt(req0?['code']) == 0 &&
+            _toInt(data['code']) == 0) {
+          if (songBegin == 0 && _isDissPrivacyEmpty(data)) {
+            privacyCandidate = data;
+          } else {
+            return data;
+          }
         }
       } catch (_) {}
     }
 
     // 回退 / dirid 直查通道：music.srfDissInfo.DissInfo.CgiGetDiss
+    final useDirLookup = disstid <= 0 || (isOwn && dirId > 0);
+    final effectiveEuin = useDirLookup && encHostUin.isEmpty
+        ? await authStore.ensureEncryptUin()
+        : encHostUin;
     try {
+      final param = <String, Object?>{
+        'disstid': useDirLookup ? 0 : disstid,
+        'dirid': useDirLookup ? dirId : 0,
+        'tag': !onlySonglist,
+        'song_begin': songBegin,
+        'song_num': songNum,
+        'userinfo': !onlySonglist,
+        'orderlist': true,
+        'onlysonglist': onlySonglist,
+        if (useDirLookup && effectiveEuin.isNotEmpty)
+          'enc_host_uin': effectiveEuin,
+      };
       final payload = <String, Object?>{
         'comm': _genericComm(_session),
         'req_0': <String, Object?>{
           'module': 'music.srfDissInfo.DissInfo',
           'method': 'CgiGetDiss',
-          'param': <String, Object?>{
-            'disstid': disstid,
-            'dirid': dirId,
-            'tag': !onlySonglist,
-            'song_begin': songBegin,
-            'song_num': songNum,
-            'userinfo': !onlySonglist,
-            'orderlist': true,
-            'onlysonglist': onlySonglist,
-            if (encHostUin.isNotEmpty) 'enc_host_uin': encHostUin,
-          },
+          'param': param,
         },
       };
       final resp = await net.post(
@@ -1018,12 +1081,17 @@ class QqMusicSource implements MediaSource {
       final data = _asMap(req0?['data']);
       if (data != null &&
           _toInt(root?['code']) == 0 &&
-          _toInt(req0?['code']) == 0) {
-        return data;
+          _toInt(req0?['code']) == 0 &&
+          _toInt(data['code']) == 0) {
+        if (songBegin == 0 && _isDissPrivacyEmpty(data)) {
+          privacyCandidate ??= data;
+        } else {
+          return data;
+        }
       }
     } catch (_) {}
 
-    return null;
+    return privacyCandidate;
   }
 
   /// 按 `dirId`（例如 `201`=我喜欢）分页拉取完整歌单详情。
@@ -1043,6 +1111,7 @@ class QqMusicSource implements MediaSource {
       fallbackTitle: title,
       fallbackCover: coverUrl,
       encHostUin: euin,
+      isOwn: true,
     );
   }
 
@@ -1050,6 +1119,7 @@ class QqMusicSource implements MediaSource {
   Future<MediaCollectionDetail> playlistDetail(
     String playlistId, {
     int dirId = 0,
+    bool isOwn = false,
   }) async {
     final trimmed = playlistId.trim();
     if (trimmed == dailyRecommendId) {
@@ -1062,14 +1132,16 @@ class QqMusicSource implements MediaSource {
     if (numericId == null || numericId <= 0) {
       throw Exception('无效的 QQ 音乐歌单 ID：$playlistId');
     }
-    final euin = _session?.encryptUin ?? '';
+    final ownPlaylist = isOwn || dirId == 201;
+    final euin = ownPlaylist ? (_session?.encryptUin ?? '') : '';
     return _loadPaginatedPlaylistDetail(
       disstid: numericId,
-      dirId: dirId,
+      dirId: ownPlaylist ? dirId : 0,
       mediaId: trimmed,
       fallbackTitle: 'QQ 音乐歌单 $trimmed',
       fallbackCover: '',
       encHostUin: euin,
+      isOwn: ownPlaylist,
     );
   }
 
@@ -1080,6 +1152,7 @@ class QqMusicSource implements MediaSource {
     required String fallbackTitle,
     required String fallbackCover,
     required String encHostUin,
+    bool isOwn = false,
   }) async {
     const pageSize = 300;
     const maxPages = 30; // 最多拉取 9000 首
@@ -1091,9 +1164,13 @@ class QqMusicSource implements MediaSource {
       songNum: pageSize,
       encHostUin: encHostUin,
       onlySonglist: false,
+      isOwn: isOwn,
     );
     if (firstData == null) {
       throw Exception('QQ 音乐歌单加载失败');
+    }
+    if (_isDissPrivacyEmpty(firstData)) {
+      throw Exception('该歌单为隐私歌单或当前登录态已失效，请重新登录 QQ 音乐后重试');
     }
 
     final dirinfo = _asMap(firstData['dirinfo']);
@@ -1130,12 +1207,16 @@ class QqMusicSource implements MediaSource {
 
     final firstList = firstData['songlist'];
     appendRawList(firstList);
+    var hasExplicitHasMore = firstData.containsKey('hasmore');
     var hasMore = _toInt(firstData['hasmore']) != 0 ||
         firstData['hasmore'] == true;
     var lastPageCount = firstList is List ? firstList.length : 0;
 
     for (var page = 1; page < maxPages; page++) {
-      final needMore = lastPageCount > 0 &&
+      final reachedEnd =
+          hasExplicitHasMore && !hasMore && lastPageCount < pageSize;
+      final needMore = !reachedEnd &&
+          lastPageCount > 0 &&
           (hasMore || (totalSongNum > 0 && rawFetched < totalSongNum));
       if (!needMore) break;
 
@@ -1146,6 +1227,7 @@ class QqMusicSource implements MediaSource {
         songNum: pageSize,
         encHostUin: encHostUin,
         onlySonglist: true,
+        isOwn: isOwn,
       );
       if (nextData == null) break;
       final nextList = nextData['songlist'];
@@ -1155,6 +1237,7 @@ class QqMusicSource implements MediaSource {
       lastPageCount = nextList.length;
       final nextTotal = _toInt(nextData['total_song_num']);
       if (nextTotal > totalSongNum) totalSongNum = nextTotal;
+      hasExplicitHasMore = nextData.containsKey('hasmore');
       hasMore = _toInt(nextData['hasmore']) != 0 || nextData['hasmore'] == true;
       // 若整页未产生任何新曲目（服务端忽略 song_begin 重复吐第 1 页），立即停止避免死循环
       if (tracks.length == beforeTracks) break;
@@ -1174,6 +1257,7 @@ class QqMusicSource implements MediaSource {
           : 'https://y.qq.com/',
       trackCount: finalCount,
       extra: <String, Object?>{
+        if (isOwn) 'isOwn': true,
         if (dirId > 0) 'dirId': dirId,
       },
     );
@@ -1309,6 +1393,7 @@ class QqMusicSource implements MediaSource {
     return playlistDetail(
       item.mediaId,
       dirId: _toInt(item.extra['dirId']),
+      isOwn: item.extra['isOwn'] == true || _toInt(item.extra['dirId']) == 201,
     );
   }
 
@@ -1380,6 +1465,42 @@ class QqMusicSource implements MediaSource {
       return const Duration(milliseconds: 200);
     }
     return rem < fallback ? rem : fallback;
+  }
+
+  /// 单曲音频直链探测：仅在明确收到 4xx/5xx 或非音频错误页（HTML/JSON）时拒绝；
+  /// 若因沙箱重定向受限或短超时导致无法确认，返回 [inconclusive]，避免误杀可播直链。
+  Future<int> _probeSongAudio(
+    String link, {
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    final uri = Uri.tryParse(link);
+    if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
+      return _AudioProbeStatus.rejected;
+    }
+    if (!_isAllowedStreamHost(uri.host)) {
+      return _AudioProbeStatus.inconclusive;
+    }
+    try {
+      final response = await net.get(
+        uri,
+        headers: const <String, String>{
+          'Range': 'bytes=0-4095',
+        },
+        type: NetResponseType.bytes,
+        timeout: timeout,
+      );
+      if (response.status == 206 || response.status == 200) {
+        return hasSongAudio(response.bytes)
+            ? _AudioProbeStatus.ok
+            : _AudioProbeStatus.rejected;
+      }
+      if (response.status >= 400) {
+        return _AudioProbeStatus.rejected;
+      }
+      return _AudioProbeStatus.inconclusive;
+    } catch (_) {
+      return _AudioProbeStatus.inconclusive;
+    }
   }
 
   // Re-resolve on each play. The CDN query string expires.
@@ -1690,39 +1811,70 @@ class QqMusicSource implements MediaSource {
     String? resolvedUrl;
     _QqQualitySpec? resolvedSpec;
     var onlyTrial = false;
-    for (var i = 0; i < chain.length; i++) {
-      final spec = chain[i];
-      if (expired()) throw const QqLinkUnavailable('解析超时');
-      final vkeyTimeout = deadline != null
+
+    Future<bool> pickFromCandidates(List<_QqVkeyCandidate> candidates) async {
+      _QqVkeyCandidate? inconclusiveFallback;
+      for (var i = 0; i < candidates.length; i++) {
+        final c = candidates[i];
+        if (expired()) throw const QqLinkUnavailable('解析超时');
+        final probeTimeout = deadline != null
+            ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+            : const Duration(milliseconds: 1500);
+        final status = await _probeSongAudio(c.url, timeout: probeTimeout);
+        if (status == _AudioProbeStatus.ok) {
+          resolvedUrl = c.url;
+          resolvedSpec = c.spec;
+          return true;
+        }
+        if (status == _AudioProbeStatus.inconclusive) {
+          // 沙箱重定向拦截或短超时不误杀有效 vkey 直链，直接采用最高档可用候选
+          inconclusiveFallback ??= c;
+          break;
+        }
+      }
+      if (inconclusiveFallback != null) {
+        resolvedUrl = inconclusiveFallback.url;
+        resolvedSpec = inconclusiveFallback.spec;
+        return true;
+      }
+      return false;
+    }
+
+    // 通道 1：PC UrlGetVkey 单次批量查询完整音质链（标准单 mediaMid 文件名）
+    if (expired()) throw const QqLinkUnavailable('解析超时');
+    final ch1Timeout = deadline != null
+        ? _remainingBudget(deadline, const Duration(milliseconds: 1800))
+        : const Duration(seconds: 6);
+    final ch1Candidates = await _requestVkeyCandidatesChannel1(
+      songMid: item.mediaId,
+      mediaMid: resolvedMid,
+      chain: chain,
+      requestTimeout: ch1Timeout,
+      onTrial: () {
+        onlyTrial = true;
+      },
+    );
+    var picked = false;
+    if (ch1Candidates.isNotEmpty) {
+      picked = await pickFromCandidates(ch1Candidates);
+    }
+
+    // 通道 2：vkey.GetVkeyServer / CgiGetVkey（仅在通道 1 无可用直链或全部为试听/错误页时回退）
+    if (!picked && !expired()) {
+      final ch2Timeout = deadline != null
           ? _remainingBudget(deadline, const Duration(milliseconds: 1500))
           : const Duration(seconds: 6);
-      final url = await _requestVkeyUrl(
-        expired: expired,
+      final ch2Candidates = await _requestVkeyCandidatesChannel2(
         songMid: item.mediaId,
-        singleFilename: spec.buildSingleFilename(resolvedMid),
-        doubleFilename: spec.buildDoubleFilename(resolvedMid),
-        requestTimeout: vkeyTimeout,
+        mediaMid: resolvedMid,
+        chain: chain,
+        requestTimeout: ch2Timeout,
         onTrial: () {
           onlyTrial = true;
         },
       );
-      if (url != null && url.isNotEmpty) {
-        if (expired()) throw const QqLinkUnavailable('解析超时');
-        final probeTimeout = deadline != null
-            ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
-            : const Duration(milliseconds: 1500);
-        if (!await _readable(
-          url,
-          false,
-          timeout: probeTimeout,
-          stopped: expired,
-          deadline: deadline,
-        )) {
-          continue;
-        }
-        resolvedUrl = url;
-        resolvedSpec = spec;
-        break;
+      if (ch2Candidates.isNotEmpty) {
+        await pickFromCandidates(ch2Candidates);
       }
     }
 
@@ -1747,7 +1899,7 @@ class QqMusicSource implements MediaSource {
     }
 
     return MediaRequest(
-      url: resolvedUrl,
+      url: resolvedUrl!,
       title: item.title,
       artist: item.author,
       coverUrl: item.coverUrl,
@@ -1758,25 +1910,29 @@ class QqMusicSource implements MediaSource {
               .toString(),
       platform: MediaPlatform.qq,
       lyrics: lyrics,
-      bitRate: resolvedSpec.bitRate,
+      bitRate: resolvedSpec!.bitRate,
       colorHex: '1E8E5A',
       announce: announce,
     );
   }
 
-  Future<String?> _requestVkeyUrl({
+  Future<List<_QqVkeyCandidate>> _requestVkeyCandidatesChannel1({
     required String songMid,
-    required String singleFilename,
-    required String doubleFilename,
+    required String mediaMid,
+    required List<_QqQualitySpec> chain,
     Duration requestTimeout = const Duration(seconds: 6),
-    bool Function()? expired,
     void Function()? onTrial,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
-    var sawTrial = false;
-
-    // 通道 1：PC UrlGetVkey（双 media_mid）
+    final filenames = <String>[];
+    final songmids = <String>[];
+    final songtypes = <int>[];
+    for (var i = 0; i < chain.length; i++) {
+      filenames.add(chain[i].buildSingleFilename(mediaMid));
+      songmids.add(songMid);
+      songtypes.add(0);
+    }
     try {
       final payload = <String, Object?>{
         'comm': _pcComm(s),
@@ -1785,12 +1941,12 @@ class QqMusicSource implements MediaSource {
           'method': 'UrlGetVkey',
           'param': <String, Object?>{
             'guid': _guid,
-            'songmid': <String>[songMid],
-            'songtype': <int>[0],
+            'songmid': songmids,
+            'songtype': songtypes,
             'uin': uin,
             'loginflag': 1,
             'platform': '20',
-            'filename': <String>[doubleFilename],
+            'filename': filenames,
             'ctx': 0,
           },
         },
@@ -1801,64 +1957,35 @@ class QqMusicSource implements MediaSource {
         body: jsonEncode(payload),
         timeout: requestTimeout,
       );
-      final url =
-          _extractVkeyUrl(_tryDecodeMap(resp.text), 'music.vkey.GetVkey');
-      if (url != null && url.isNotEmpty) {
-        if (_isTrialUrl(url)) {
-          sawTrial = true;
-        } else {
-          return url;
-        }
-      }
-    } catch (_) {}
-
-    if (expired != null && expired()) return null;
-    // 通道 2：GetEVkey / CgiGetEVkey（单 media_mid，可绕过部分 104003 无直链或试听回退）
-    try {
-      final evComm = <String, Object?>{
-        'ct': 24,
-        'cv': 0,
-        'format': 'json',
-        'uin': uin,
-      };
-      if (s != null && s.isValid) {
-        evComm['authst'] = s.musicKey;
-        evComm['tmeLoginType'] = s.loginType;
-      }
-      final payload = <String, Object?>{
-        'comm': evComm,
-        'req_0': <String, Object?>{
-          'module': 'music.vkey.GetEVkey',
-          'method': 'CgiGetEVkey',
-          'param': <String, Object?>{
-            'guid': _guid,
-            'songmid': <String>[songMid],
-            'songtype': <int>[0],
-            'uin': uin,
-            'loginflag': 1,
-            'platform': '20',
-            'filename': <String>[singleFilename],
-          },
-        },
-      };
-      final resp = await net.post(
-        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
-        headers: _genericHeaders(s),
-        body: jsonEncode(payload),
-        timeout: requestTimeout,
+      return _extractVkeyCandidates(
+        _tryDecodeMap(resp.text),
+        'music.vkey.GetVkey',
+        chain: chain,
+        filenames: filenames,
+        onTrial: onTrial,
       );
-      final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
-      if (url != null && url.isNotEmpty) {
-        if (_isTrialUrl(url)) {
-          sawTrial = true;
-        } else {
-          return url;
-        }
-      }
-    } catch (_) {}
+    } catch (_) {
+      return const <_QqVkeyCandidate>[];
+    }
+  }
 
-    if (expired != null && expired()) return null;
-    // 通道 3：vkey.GetVkeyServer / CgiGetVkey（单 media_mid 经典兜底）
+  Future<List<_QqVkeyCandidate>> _requestVkeyCandidatesChannel2({
+    required String songMid,
+    required String mediaMid,
+    required List<_QqQualitySpec> chain,
+    Duration requestTimeout = const Duration(seconds: 6),
+    void Function()? onTrial,
+  }) async {
+    final s = _session;
+    final uin = s != null && s.isValid ? s.musicId : '0';
+    final filenames = <String>[];
+    final songmids = <String>[];
+    final songtypes = <int>[];
+    for (var i = 0; i < chain.length; i++) {
+      filenames.add(chain[i].buildSingleFilename(mediaMid));
+      songmids.add(songMid);
+      songtypes.add(0);
+    }
     try {
       final payload = <String, Object?>{
         'comm': _genericComm(s),
@@ -1867,12 +1994,12 @@ class QqMusicSource implements MediaSource {
           'method': 'CgiGetVkey',
           'param': <String, Object?>{
             'guid': _guid,
-            'songmid': <String>[songMid],
-            'songtype': <int>[0],
+            'songmid': songmids,
+            'songtype': songtypes,
             'uin': uin,
             'loginflag': 1,
             'platform': '20',
-            'filename': <String>[singleFilename],
+            'filename': filenames,
           },
         },
       };
@@ -1882,18 +2009,16 @@ class QqMusicSource implements MediaSource {
         body: jsonEncode(payload),
         timeout: requestTimeout,
       );
-      final url = _extractVkeyUrl(_tryDecodeMap(resp.text), 'req_0');
-      if (url != null && url.isNotEmpty) {
-        if (_isTrialUrl(url)) {
-          sawTrial = true;
-        } else {
-          return url;
-        }
-      }
-    } catch (_) {}
-
-    if (sawTrial && onTrial != null) onTrial();
-    return null;
+      return _extractVkeyCandidates(
+        _tryDecodeMap(resp.text),
+        'req_0',
+        chain: chain,
+        filenames: filenames,
+        onTrial: onTrial,
+      );
+    } catch (_) {
+      return const <_QqVkeyCandidate>[];
+    }
   }
 
   Future<String?> _fetchLyrics({
@@ -1989,12 +2114,16 @@ class QqMusicSource implements MediaSource {
       'inCharset': 'utf-8',
       'outCharset': 'utf-8',
       'uid': _guid,
+      'guid': _guid,
     };
     if (session != null && session.isValid) {
+      map['uin'] = session.musicId;
       map['qq'] = session.musicId;
       map['authst'] = session.musicKey;
-      map['tmeLoginType'] = '${session.loginType}';
+      map['tmeLoginType'] = session.loginType;
+      map['g_tk'] = QqAuthStore.hash33(session.musicKey, seed: 5381);
     } else {
+      map['uin'] = '0';
       map['qq'] = '0';
     }
     return map;
@@ -2057,41 +2186,120 @@ class QqMusicSource implements MediaSource {
     return _qualities.sublist(idx);
   }
 
-  static String? _extractVkeyUrl(Map<String, Object?>? root, String key) {
-    final block = _asMap(root?[key]);
-    final data = _asMap(block?['data']);
-    if (data == null) return null;
-    final midurlinfo = data['midurlinfo'];
-    if (midurlinfo is! List || midurlinfo.isEmpty) return null;
-    final first = _asMap(midurlinfo[0]);
-    if (first == null ||
-        _toInt(first['result']) != 0 ||
-        _toInt(block?['code']) != 0 ||
-        _toInt(root?['code']) != 0) return null;
-    final purl = (first['purl'] ?? '').toString().trim();
-    if (purl.isEmpty) return null;
-    if (purl.startsWith('http://') || purl.startsWith('https://')) {
-      return normalizeHttpsUrl(purl);
-    }
-    var base = _defaultCdn;
-    final sip = data['sip'];
-    if (sip is List) {
-      for (var i = 0; i < sip.length; i++) {
-        final candidate = (sip[i] ?? '').toString().trim();
-        if (candidate.startsWith('https://')) {
-          base = candidate;
-          break;
+  static bool _isPreferredStreamHost(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host.endsWith('.stream.qqmusic.qq.com') ||
+        host.endsWith('.stream.tencentmusic.com');
+  }
+
+  static String _resolveSipBase(Object? sip) {
+    if (sip is! List || sip.isEmpty) return _defaultCdn;
+    String? httpsPreferred;
+    String? httpsOther;
+    String? httpPreferred;
+    String? httpOther;
+    for (var i = 0; i < sip.length; i++) {
+      final candidate = (sip[i] ?? '').toString().trim();
+      if (candidate.isEmpty) continue;
+      final normalized = normalizeHttpsUrl(candidate);
+      final preferred = _isPreferredStreamHost(normalized);
+      if (candidate.startsWith('https://')) {
+        if (preferred) {
+          httpsPreferred ??= candidate;
+        } else {
+          httpsOther ??= candidate;
+        }
+      } else if (candidate.startsWith('http://')) {
+        if (preferred) {
+          httpPreferred ??= normalized;
+        } else {
+          httpOther ??= normalized;
         }
       }
-      if (base == _defaultCdn && sip.isNotEmpty) {
-        final firstSip = (sip[0] ?? '').toString().trim();
-        if (firstSip.isNotEmpty) base = normalizeHttpsUrl(firstSip);
+    }
+    return httpsPreferred ??
+        httpPreferred ??
+        httpsOther ??
+        httpOther ??
+        _defaultCdn;
+  }
+
+  static List<_QqVkeyCandidate> _extractVkeyCandidates(
+    Map<String, Object?>? root,
+    String key, {
+    required List<_QqQualitySpec> chain,
+    required List<String> filenames,
+    void Function()? onTrial,
+  }) {
+    final block = _asMap(root?[key]);
+    final data = _asMap(block?['data']);
+    if (data == null ||
+        _toInt(block?['code']) != 0 ||
+        _toInt(root?['code']) != 0) {
+      return const <_QqVkeyCandidate>[];
+    }
+    final midurlinfo = data['midurlinfo'];
+    if (midurlinfo is! List || midurlinfo.isEmpty) {
+      return const <_QqVkeyCandidate>[];
+    }
+    final base = _resolveSipBase(data['sip']);
+    final bySpec = <String, _QqVkeyCandidate>{};
+    var sawTrial = false;
+
+    for (var i = 0; i < midurlinfo.length; i++) {
+      final entry = _asMap(midurlinfo[i]);
+      if (entry == null || _toInt(entry['result']) != 0) continue;
+      final purl = (entry['purl'] ?? '').toString().trim();
+      if (purl.isEmpty) continue;
+
+      final fullUrl = (purl.startsWith('http://') || purl.startsWith('https://'))
+          ? normalizeHttpsUrl(purl)
+          : ((!base.endsWith('/') && !purl.startsWith('/'))
+              ? '$base/$purl'
+              : '$base$purl');
+      if (_isTrialUrl(fullUrl)) {
+        sawTrial = true;
+        continue;
+      }
+
+      // 优先按 filename 匹配音质档位，缺省时按返回下标对应 chain
+      _QqQualitySpec? matched;
+      final entryFilename = (entry['filename'] ?? '').toString().trim();
+      if (entryFilename.isNotEmpty) {
+        final fnIdx = filenames.indexOf(entryFilename);
+        if (fnIdx >= 0 && fnIdx < chain.length) {
+          matched = chain[fnIdx];
+        } else {
+          for (var j = 0; j < chain.length; j++) {
+            if (entryFilename.startsWith(chain[j].prefix)) {
+              matched = chain[j];
+              break;
+            }
+          }
+        }
+      }
+      if (matched == null && i < chain.length) {
+        matched = chain[i];
+      }
+      if (matched == null && chain.isNotEmpty) {
+        matched = chain.first;
+      }
+      if (matched != null && !bySpec.containsKey(matched.key)) {
+        bySpec[matched.key] = _QqVkeyCandidate(spec: matched, url: fullUrl);
       }
     }
-    if (!base.endsWith('/') && !purl.startsWith('/')) {
-      return '$base/$purl';
+
+    if (bySpec.isEmpty && sawTrial && onTrial != null) {
+      onTrial();
     }
-    return '$base$purl';
+    final ordered = <_QqVkeyCandidate>[];
+    for (var i = 0; i < chain.length; i++) {
+      final c = bySpec[chain[i].key];
+      if (c != null) ordered.add(c);
+    }
+    return ordered;
   }
 
   static List<MediaItem> _parseSongList(List<Object?> rawList) {
@@ -2156,6 +2364,11 @@ class QqMusicSource implements MediaSource {
             '/music/photo_new/T002R300x300M000$albumMid.jpg',
           ).toString();
 
+    final hasLegacySizes = fileMap == null &&
+        (raw.containsKey('sizeflac') ||
+            raw.containsKey('size320') ||
+            raw.containsKey('size128'));
+
     return MediaItem(
       source: MediaSourceId.qq,
       kind: MediaItemKind.song,
@@ -2176,6 +2389,10 @@ class QqMusicSource implements MediaSource {
         if (fileMap != null) 'sizeFlac': _toInt(fileMap['size_flac']),
         if (fileMap != null) 'size320': _toInt(fileMap['size_320mp3']),
         if (fileMap != null) 'size128': _toInt(fileMap['size_128mp3']),
+        if (fileMap != null) 'size96': _toInt(fileMap['size_96aac']),
+        if (hasLegacySizes) 'sizeFlac': _toInt(raw['sizeflac']),
+        if (hasLegacySizes) 'size320': _toInt(raw['size320']),
+        if (hasLegacySizes) 'size128': _toInt(raw['size128']),
       },
     );
   }

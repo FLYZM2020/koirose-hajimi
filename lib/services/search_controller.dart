@@ -25,6 +25,7 @@ class MediaSearchController extends ChangeNotifier {
   bool _hasSearched = false;
   bool _loading = false;
   String? _error;
+  String _listModeLabel = '';
 
   int _seq = 0;
   int _page = 1;
@@ -40,6 +41,8 @@ class MediaSearchController extends ChangeNotifier {
   bool get hasSearched => _hasSearched;
   bool get loading => _loading;
   String? get error => _error;
+  String get listModeLabel => _listModeLabel;
+  bool get isPersonalListMode => _listModeLabel.isNotEmpty;
   int get page => _page;
   int get totalCount => _totalCount;
 
@@ -71,10 +74,13 @@ class MediaSearchController extends ChangeNotifier {
     _kind = nextSource == MediaSourceId.bilibili
         ? MediaItemKind.video
         : MediaItemKind.song;
+    _listModeLabel = '';
     _resetResults();
     if (_keyword.isNotEmpty) {
       search(_keyword);
     } else {
+      _hasSearched = false;
+      _error = null;
       notifyListeners();
     }
   }
@@ -82,12 +88,27 @@ class MediaSearchController extends ChangeNotifier {
   void setKind(String nextKind) {
     if (_kind == nextKind) return;
     _kind = nextKind;
+    _listModeLabel = '';
     _resetResults();
     if (_keyword.isNotEmpty) {
       search(_keyword);
     } else {
+      _hasSearched = false;
+      _error = null;
       notifyListeners();
     }
+  }
+
+  /// 退出个人歌单/收藏夹浏览模式，回到搜索空态。
+  void clearPersonalList() {
+    _seq++;
+    _listModeLabel = '';
+    _lastAction = null;
+    _hasSearched = false;
+    _loading = false;
+    _error = null;
+    _resetResults();
+    notifyListeners();
   }
 
   /// 重试上一次搜索或个人歌单/收藏夹拉取。
@@ -103,6 +124,7 @@ class MediaSearchController extends ChangeNotifier {
   Future<void> search(String rawKeyword) async {
     final kw = rawKeyword.trim();
     _keyword = kw;
+    _listModeLabel = '';
     if (kw.isEmpty) {
       _lastAction = null;
       _seq++;
@@ -193,6 +215,7 @@ class MediaSearchController extends ChangeNotifier {
     final reqSeq = ++_seq;
     _source = MediaSourceId.qq;
     _kind = MediaItemKind.playlist;
+    _listModeLabel = '我的 QQ 音乐歌单';
     _hasSearched = true;
     _loading = true;
     _error = null;
@@ -221,6 +244,7 @@ class MediaSearchController extends ChangeNotifier {
     final reqSeq = ++_seq;
     _source = MediaSourceId.netease;
     _kind = MediaItemKind.playlist;
+    _listModeLabel = '我的网易云歌单';
     _hasSearched = true;
     _loading = true;
     _error = null;
@@ -257,6 +281,7 @@ class MediaSearchController extends ChangeNotifier {
     final reqSeq = ++_seq;
     _source = MediaSourceId.bilibili;
     _kind = MediaItemKind.video;
+    _listModeLabel = '我的哔哩哔哩收藏夹';
     _hasSearched = true; _loading = true; _error = null; _resetResults(); notifyListeners();
     try {
       final items = await bilibili.fetchUserFavFolders(mid: mid, uname: uname);
