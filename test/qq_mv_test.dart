@@ -241,13 +241,13 @@ void main() {
     expect((await source.resolve(song)).url,
         'https://v19.stream.tencentmusic.com/direct.mp4');
   });
-  test('我的歌单的 MV 单曲使用音乐播放器，MV 搜索保持视频', () async {
+  test('我的歌单曲目音频不可用时转 MV（安卓使用音乐播放器），MV 搜索保持视频', () async {
     audioOnly = true;
     final playlist = await source.playlistDetail('12345');
     final req = await source.resolve(playlist.tracks.single);
     expect(req.platform, MediaPlatform.music);
     expect(req.isVideo, false);
-    expect(audio, 0);
+    expect(audio, greaterThan(0));
     expect(probed, ['/test.mp4']);
     final result = await source.search('歌名', kind: MediaItemKind.mv);
     expect((await source.resolve(result.items.single)).isVideo, true);
@@ -273,7 +273,7 @@ void main() {
         throwsA(isA<QqLinkUnavailable>()
             .having((e) => e.message, 'reason', contains('音轨'))));
   });
-  test('只有歌单 MID 时从曲目详情补齐关联 MV', () async {
+  test('只有歌单 MID 时先尝试音频，取不到再从曲目详情补齐关联 MV', () async {
     audioOnly = true;
     final req = await source.resolve(const MediaItem(
         source: MediaSourceId.qq,
@@ -283,14 +283,27 @@ void main() {
         author: '歌手',
         extra: {'mediaMid': 'night', 'lookupMv': true}));
     expect(req.originUrl, contains(vid));
-    expect(audio, 0);
+    expect(audio, greaterThan(0));
     expect(videos, 1);
   });
-  test('仅 MV 的单曲无需等待音频', () async {
+  test('列表元数据 size 全为 0 时仍优先尝试音频，取到音频不转 MV，取不到才回退 MV', () async {
     final item =
         (await source.search('晴天', kind: MediaItemKind.song)).items.single;
-    expect((await source.resolve(item)).isVideo, true);
-    expect(audio, 0);
+    // 1. 音频可取到时直接走音频，不请求 MV
+    playable = true;
+    final audioReq = await source.resolve(item);
+    expect(audioReq.isVideo, false);
+    expect(audioReq.platform, MediaPlatform.qq);
+    expect(audio, greaterThan(0));
+    expect(videos, 0);
+
+    // 2. 音频确实不可用时才回退关联 MV
+    playable = false;
+    audio = 0;
+    final mvReq = await source.resolve(item);
+    expect(mvReq.isVideo, true);
+    expect(audio, greaterThan(0));
+    expect(videos, 1);
   });
   test('音频可用时保持单曲点播', () async {
     playable = true;
@@ -412,6 +425,7 @@ void main() {
       'M800song_trial_bypass.mp3',
       'M500song_trial_bypass.mp3',
       'C400song_trial_bypass.m4a',
+      'C200song_trial_bypass.m4a',
     ]);
     expect(req.url, 'https://sjy6.stream.qqmusic.qq.com/M800full.mp3?vkey=full');
     expect(req.bitRate, 320);
@@ -593,5 +607,99 @@ void main() {
     ));
     expect(req.url, 'https://mv.music.tc.qq.com/tail_moov.mp4');
     expect(ranges, ['bytes=0-262143', 'bytes=1835008-2097151']);
+  });
+
+  test('mediaMid 失效时通过单曲详情补齐真实 mediaMid 重取音频，不提前回退 MV', () async {
+    var mvCalls = 0;
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('ID3validmp3payload'.codeUnits),
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      if (payload['req_0']?['method'] == 'GetMvUrls') {
+        mvCalls++;
+        return NetResponse(status: 200, headers: const {}, text: '{}');
+      }
+      if (payload['req_0']?['method'] == 'CgiGetTrackInfo') {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'req_0': {
+              'code': 0,
+              'data': {
+                'tracks': [
+                  {
+                    'mid': 'song_old_mid',
+                    'name': '真实音频曲目',
+                    'mv': {'vid': vid},
+                    'file': {
+                      'media_mid': 'real_media_mid_999',
+                      'size_128mp3': 3000000,
+                    },
+                  }
+                ]
+              }
+            }
+          }),
+        );
+      }
+      if (payload.containsKey('music.vkey.GetVkey')) {
+        final fns =
+            (payload['music.vkey.GetVkey']['param']['filename'] as List)
+                .map((e) => e.toString())
+                .toList();
+        if (fns.any((f) => f.contains('real_media_mid_999'))) {
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            text: jsonEncode({
+              'code': 0,
+              'music.vkey.GetVkey': {
+                'code': 0,
+                'data': {
+                  'sip': ['https://ws.stream.qqmusic.qq.com/'],
+                  'midurlinfo': [
+                    {
+                      'filename': 'M500real_media_mid_999.mp3',
+                      'purl': 'M500real_media_mid_999.mp3?vkey=ok',
+                    }
+                  ],
+                },
+              },
+            }),
+          );
+        }
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+    final storage = FakeStorageHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: FakeUiHost())
+      ..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      qualityProvider: () => '320',
+      includeLyricsProvider: () => false,
+    );
+    final req = await s.resolve(const MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: 'song_old_mid',
+      title: '真实音频曲目',
+      author: '歌手',
+      extra: {'mediaMid': 'song_old_mid', 'mvVid': vid},
+    ));
+    expect(req.platform, MediaPlatform.qq);
+    expect(req.isVideo, false);
+    expect(req.url, contains('M500real_media_mid_999.mp3?vkey=ok'));
+    expect(mvCalls, 0);
   });
 }

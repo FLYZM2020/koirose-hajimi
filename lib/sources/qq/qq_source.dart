@@ -64,6 +64,7 @@ class QqMusicSource implements MediaSource {
     _QqQualitySpec(key: '320', prefix: 'M800', ext: 'mp3', bitRate: 320),
     _QqQualitySpec(key: '128', prefix: 'M500', ext: 'mp3', bitRate: 128),
     _QqQualitySpec(key: '96', prefix: 'C400', ext: 'm4a', bitRate: 96),
+    _QqQualitySpec(key: '48', prefix: 'C200', ext: 'm4a', bitRate: 48),
   ];
 
   final NetHost net;
@@ -1725,7 +1726,9 @@ class QqMusicSource implements MediaSource {
         item.kind == MediaItemKind.mv || item.kind == MediaItemKind.video;
     var vid = video ? _vid(item.mediaId) : _vid(item.extra['mvVid']);
     bool stopped() => cancelled != null && cancelled();
-    if (!video && !(vid.isNotEmpty && item.extra['mvOnly'] == true)) {
+    // 单曲始终优先尝试音频直链（不因列表里稀疏的 size_*==0 提前跳过），
+    // 只有音频全部通道均取不到可用直链时，才回退到关联 MV。
+    if (!video) {
       var expired = false;
       var ready = false;
       final audio = _resolveAudio(
@@ -1783,8 +1786,10 @@ class QqMusicSource implements MediaSource {
     final deadline = linkBudget != null ? DateTime.now().add(linkBudget) : null;
     var effectiveExtra = item.extra;
     var mediaMid = (effectiveExtra['mediaMid'] ?? '').toString().trim();
-    if (mediaMid.isEmpty || effectiveExtra['lookupMv'] == true) {
+    var detailFetched = false;
+    if (mediaMid.isEmpty) {
       // 收藏夹/历史记录条目可能缺少 mediaMid，补查单曲详情以获取真实 media_mid 与音质信息
+      detailFetched = true;
       try {
         final detail = await songDetailByMid(item.mediaId);
         if (detail != null) {
@@ -1793,20 +1798,13 @@ class QqMusicSource implements MediaSource {
         }
       } catch (_) {}
     }
-    final vid = _vid(effectiveExtra['mvVid'] ?? item.extra['mvVid']);
+    final initialVid = _vid(effectiveExtra['mvVid'] ?? item.extra['mvVid']);
     if (expired()) throw const QqLinkUnavailable('解析超时');
-    if (vid.isNotEmpty) onVideo(vid);
-    if (vid.isNotEmpty &&
-        (effectiveExtra['mvOnly'] == true ||
-            item.extra['lookupMv'] == true &&
-                effectiveExtra['size128'] == null)) {
-      throw const QqLinkUnavailable('仅提供 MV');
-    }
+    if (initialVid.isNotEmpty) onVideo(initialVid);
+
     final resolvedMid = mediaMid.isNotEmpty ? mediaMid : item.mediaId;
-    final chain = _filterAvailableQualities(
-      _qualityFallbackChain(_preferredQuality),
-      effectiveExtra,
-    );
+    final fullChain = _qualityFallbackChain(_preferredQuality);
+    final chain = _filterAvailableQualities(fullChain, effectiveExtra);
 
     String? resolvedUrl;
     _QqQualitySpec? resolvedSpec;
@@ -1843,7 +1841,7 @@ class QqMusicSource implements MediaSource {
     // 通道 1：PC UrlGetVkey 单次批量查询完整音质链（标准单 mediaMid 文件名）
     if (expired()) throw const QqLinkUnavailable('解析超时');
     final ch1Timeout = deadline != null
-        ? _remainingBudget(deadline, const Duration(milliseconds: 1800))
+        ? _remainingBudget(deadline, const Duration(milliseconds: 1500))
         : const Duration(seconds: 6);
     final ch1Candidates = await _requestVkeyCandidatesChannel1(
       songMid: item.mediaId,
@@ -1862,7 +1860,7 @@ class QqMusicSource implements MediaSource {
     // 通道 2：vkey.GetVkeyServer / CgiGetVkey（仅在通道 1 无可用直链或全部为试听/错误页时回退）
     if (!picked && !expired()) {
       final ch2Timeout = deadline != null
-          ? _remainingBudget(deadline, const Duration(milliseconds: 1500))
+          ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
           : const Duration(seconds: 6);
       final ch2Candidates = await _requestVkeyCandidatesChannel2(
         songMid: item.mediaId,
@@ -1874,7 +1872,59 @@ class QqMusicSource implements MediaSource {
         },
       );
       if (ch2Candidates.isNotEmpty) {
-        await pickFromCandidates(ch2Candidates);
+        picked = await pickFromCandidates(ch2Candidates);
+      }
+    }
+
+    // 通道 3：音频仍未取到时补查单曲详情——若发现真实 mediaMid 与原值不同则优先重查音频，
+    // 同时顺带补齐缺失的关联 mvVid（仅在音频最终失败时才供外层回退 MV）。
+    if (!picked && !detailFetched && !expired()) {
+      detailFetched = true;
+      try {
+        final detail = await songDetailByMid(item.mediaId);
+        if (detail != null && !expired()) {
+          effectiveExtra = detail.extra;
+          final refreshedVid = _vid(detail.extra['mvVid']);
+          if (refreshedVid.isNotEmpty) onVideo(refreshedVid);
+          final refreshedMid =
+              (detail.extra['mediaMid'] ?? '').toString().trim();
+          if (refreshedMid.isNotEmpty && refreshedMid != resolvedMid) {
+            final retryChain =
+                _filterAvailableQualities(fullChain, detail.extra);
+            final retryTimeout = deadline != null
+                ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
+                : const Duration(seconds: 6);
+            final retryCandidates = await _requestVkeyCandidatesChannel1(
+              songMid: item.mediaId,
+              mediaMid: refreshedMid,
+              chain: retryChain,
+              requestTimeout: retryTimeout,
+              onTrial: () {
+                onlyTrial = true;
+              },
+            );
+            if (retryCandidates.isNotEmpty) {
+              picked = await pickFromCandidates(retryCandidates);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 通道 4：不指定 filename，交由 QQ 服务端自动选择该曲目默认可播音频格式兜底
+    if (!picked && !expired()) {
+      final defaultTimeout = deadline != null
+          ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+          : const Duration(seconds: 5);
+      final defaultCandidates = await _requestVkeyDefaultAudio(
+        songMid: item.mediaId,
+        requestTimeout: defaultTimeout,
+        onTrial: () {
+          onlyTrial = true;
+        },
+      );
+      if (defaultCandidates.isNotEmpty) {
+        picked = await pickFromCandidates(defaultCandidates);
       }
     }
 
@@ -2021,6 +2071,48 @@ class QqMusicSource implements MediaSource {
     }
   }
 
+  /// 不指定 `filename`，由 QQ 服务端自动返回该曲目默认可播音频格式（兜底特殊编码或稀疏元数据曲目）。
+  Future<List<_QqVkeyCandidate>> _requestVkeyDefaultAudio({
+    required String songMid,
+    Duration requestTimeout = const Duration(seconds: 5),
+    void Function()? onTrial,
+  }) async {
+    final s = _session;
+    final uin = s != null && s.isValid ? s.musicId : '0';
+    try {
+      final payload = <String, Object?>{
+        'comm': _genericComm(s),
+        'req_0': <String, Object?>{
+          'module': 'vkey.GetVkeyServer',
+          'method': 'CgiGetVkey',
+          'param': <String, Object?>{
+            'guid': _guid,
+            'songmid': <String>[songMid],
+            'songtype': <int>[0],
+            'uin': uin,
+            'loginflag': 1,
+            'platform': '20',
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(s),
+        body: jsonEncode(payload),
+        timeout: requestTimeout,
+      );
+      return _extractVkeyCandidates(
+        _tryDecodeMap(resp.text),
+        'req_0',
+        chain: _qualities,
+        filenames: const <String>[],
+        onTrial: onTrial,
+      );
+    } catch (_) {
+      return const <_QqVkeyCandidate>[];
+    }
+  }
+
   Future<String?> _fetchLyrics({
     required String songMid,
     required int songId,
@@ -2150,14 +2242,24 @@ class QqMusicSource implements MediaSource {
   ) {
     final hasSizeInfo = extra.containsKey('sizeFlac') ||
         extra.containsKey('size320') ||
-        extra.containsKey('size128');
+        extra.containsKey('size128') ||
+        extra.containsKey('size96');
     if (!hasSizeInfo) return chain;
+    final sFlac = _toInt(extra['sizeFlac']);
+    final s320 = _toInt(extra['size320']);
+    final s128 = _toInt(extra['size128']);
+    final s96 = _toInt(extra['size96']);
+    // 列表接口有时会返回全 0 的稀疏文件大小信息，此时绝不能裁掉常规音质，直接尝试完整链。
+    if (sFlac <= 0 && s320 <= 0 && s128 <= 0 && s96 <= 0) {
+      return chain;
+    }
     final filtered = <_QqQualitySpec>[];
     for (var i = 0; i < chain.length; i++) {
       final q = chain[i];
-      if (q.key == 'flac' && _toInt(extra['sizeFlac']) <= 0) continue;
-      if (q.key == '320' && _toInt(extra['size320']) <= 0) continue;
-      if (q.key == '128' && _toInt(extra['size128']) <= 0) continue;
+      if (q.key == 'flac' && sFlac <= 0) continue;
+      if (q.key == '320' && s320 <= 0) continue;
+      if (q.key == '128' && s128 <= 0) continue;
+      if (q.key == '96' && extra.containsKey('size96') && s96 <= 0) continue;
       filtered.add(q);
     }
     return filtered.isEmpty ? chain : filtered;

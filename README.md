@@ -2,6 +2,12 @@
 
 KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，提供歌曲搜索、歌单浏览、收藏与批量点播。
 
+## 1.4.13 更新内容
+
+- **优化 QQ 音乐「音频优先、取不到再转 MV」逻辑**：
+  - 移除按列表稀疏 `size_* == 0` 元数据提前跳过音频（`mvOnly`）的捷径，所有单曲一律优先走音频直链解析，仅在音频全部通道均取不到可用直链时才回退到关联 MV（直接搜索/粘贴 MV 链接仍直接播视频）。
+  - 扩充音频降级与兜底链路：新增 48k M4A（`C200`）作为末档，列表文件大小全为 0 时保留完整音质链不裁切；常规通道失败时补查单曲详情，若发现真实 `mediaMid` 与原值不同则优先重查音频（同时顺带补齐缺失的关联 `mvVid`），最后再以不指定 `filename` 的服务端默认音频格式兜底。
+
 ## 1.4.12 更新内容
 
 - **修复 QQ 音乐点歌直链获取与误杀问题**：`UrlGetVkey` 改用标准单倍 `mediaMid` 文件名并在单次请求内批量查询完整音质链，移除报错「必须请求加密文件」的 `GetEVkey` 通道，最坏请求数从 12 次降至 1–2 次；优先选用 `*.stream.qqmusic.qq.com` CDN 域名；音频探测仅在明确 4xx/5xx 或返回 HTML/JSON 错误页时降级/回退，不再因沙箱 302 重定向拦截或短超时误杀可播直链。
@@ -51,7 +57,7 @@ QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭�
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.12](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.12/Hajimi-1.4.12.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.13](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.13/Hajimi-1.4.13.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 
