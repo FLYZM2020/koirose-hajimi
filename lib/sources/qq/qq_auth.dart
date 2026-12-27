@@ -136,13 +136,20 @@ class QqAuthStore extends ChangeNotifier {
 
   QqSession? _session;
   bool _disposed = false;
+  bool _sessionExpired = false;
+  DateTime? _lastRefreshAttempt;
+
+  static const Duration _refreshCooldown = Duration(minutes: 5);
 
   QqSession? get session => _session;
   bool get isLoggedIn => _session != null && _session!.isValid;
+  bool get sessionExpired => _sessionExpired;
   String get displayName => _session?.displayName ?? '';
 
   void load() {
     _session = QqSession.fromJson(storage.get<Object?>(storageKey));
+    _sessionExpired = false;
+    _lastRefreshAttempt = null;
     syncSettingsDescription();
     _notify();
   }
@@ -152,7 +159,9 @@ class QqAuthStore extends ChangeNotifier {
     if (isLoggedIn) {
       settings!.describe(
         'qqAccount',
-        subtitle: '已登录：${_session!.displayName}',
+        subtitle: _sessionExpired
+            ? '登录态已过期（${_session!.displayName}），请重新登录'
+            : '已登录：${_session!.displayName}',
         buttonLabel: '退出登录',
       );
     } else {
@@ -166,6 +175,8 @@ class QqAuthStore extends ChangeNotifier {
 
   Future<void> _saveSession(QqSession? next) async {
     _session = next;
+    _sessionExpired = false;
+    _lastRefreshAttempt = null;
     if (next == null) {
       await storage.remove(storageKey);
     } else {
@@ -651,6 +662,107 @@ class QqAuthStore extends ChangeNotifier {
     return _fetchUserProfile(base);
   }
 
+  /// 使用持久化保存的 `refreshKey` 通过 `music.login.LoginServer / Login` 静默续期 `musickey`。
+  ///
+  /// - 续期成功时写回最新凭据并清除过期标记，返回 `true`。
+  /// - 服务端明确拒绝（`code != 0` 或未返回有效 `musickey`）时标记 [sessionExpired]，返回 `false`。
+  /// - 默认带有 5 分钟冷却，防止批量点歌期间重复高频请求登录接口。
+  Future<bool> refreshSessionIfNeeded({
+    bool force = false,
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    final s = _session;
+    if (s == null || !s.isValid || s.refreshKey.isEmpty) {
+      return false;
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _lastRefreshAttempt != null &&
+        now.difference(_lastRefreshAttempt!) < _refreshCooldown) {
+      return false;
+    }
+    _lastRefreshAttempt = now;
+
+    final numericId = int.tryParse(s.musicId) ?? 0;
+    final loginMode = s.loginType == 1 ? 1 : 2;
+    final payload = <String, Object?>{
+      'comm': <String, Object?>{
+        'ct': 11,
+        'cv': 13020508,
+        'v': 13020508,
+        'tmeAppID': 'qqmusic',
+        'format': 'json',
+        'inCharset': 'utf-8',
+        'outCharset': 'utf-8',
+        'tmeLoginType': loginMode,
+      },
+      'req_0': <String, Object?>{
+        'module': 'music.login.LoginServer',
+        'method': 'Login',
+        'param': <String, Object?>{
+          'str_musicid': s.musicId,
+          'musicid': numericId,
+          'musickey': s.musicKey,
+          'refresh_key': s.refreshKey,
+          'loginMode': loginMode,
+        },
+      },
+    };
+    try {
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: <String, String>{
+          'user-agent': _ua,
+          'referer': _yqqReferer,
+          'content-type': 'application/json; charset=utf-8',
+          'cookie': s.toCookieHeader(),
+        },
+        body: jsonEncode(payload),
+        timeout: timeout,
+      );
+      if (resp.status != 200) return false;
+      final root = _tryDecodeMap(resp.text);
+      final req0 = _asMap(root?['req_0']);
+      if (root == null || req0 == null) return false;
+      final rootCode = _toInt(root['code']);
+      final reqCode = _toInt(req0['code']);
+      final data = _asMap(req0['data']);
+      if (rootCode == 0 && reqCode == 0 && data != null) {
+        final newKey = '${data['musickey'] ?? data['qm_keyst'] ?? ''}'.trim();
+        if (newKey.isNotEmpty) {
+          final newRefresh = '${data['refresh_key'] ?? ''}'.trim();
+          final newEuin =
+              '${data['encryptUin'] ?? data['encrypt_uin'] ?? data['euin'] ?? ''}'
+                  .trim();
+          final newNick = '${data['nick'] ?? data['nickname'] ?? ''}'.trim();
+          final newAvatar =
+              '${data['logo'] ?? data['headimgurl'] ?? data['headpic'] ?? ''}'
+                  .trim();
+          await _saveSession(
+            QqSession(
+              musicId: s.musicId,
+              musicKey: newKey,
+              loginType: s.loginType,
+              nickname: newNick.isNotEmpty ? newNick : s.nickname,
+              avatarUrl: newAvatar.isNotEmpty
+                  ? _ensureHttps(newAvatar)
+                  : s.avatarUrl,
+              refreshKey: newRefresh.isNotEmpty ? newRefresh : s.refreshKey,
+              encryptUin: newEuin.isNotEmpty ? newEuin : s.encryptUin,
+            ),
+          );
+          return true;
+        }
+      }
+      _sessionExpired = true;
+      syncSettingsDescription();
+      _notify();
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 将外部接口返回的加密 UIN（`euin`）写回并持久化到当前会话。
   Future<void> saveEncryptUin(String euin) async {
     final clean = euin.trim();
@@ -896,6 +1008,12 @@ class QqAuthStore extends ChangeNotifier {
   static Map<String, Object?>? _asMap(Object? raw) {
     if (raw is Map) return Map<String, Object?>.from(raw);
     return null;
+  }
+
+  static int _toInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is double) return raw.round();
+    return int.tryParse('${raw ?? ''}') ?? 0;
   }
 
   static String _ensureHttps(String url) {

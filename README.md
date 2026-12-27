@@ -2,6 +2,13 @@
 
 KoiROSE 房间点歌插件，支持网易云音乐、QQ 音乐和哔哩哔哩，提供歌曲搜索、歌单浏览、收藏与批量点播。
 
+## 1.4.14 更新内容
+
+- **大幅降低 QQ 音乐 VIP 歌曲误回退为 MV 的概率**：
+  - **新增 `musickey` 自动续期**：在已登录账号遇到 `104003` / 试听受限时，自动使用持久化 `refreshKey` 调用 `music.login.LoginServer / Login` 静默刷新登录态并立即重试音频通道（内置 5 分钟冷却防抖）；若续期失败则标记会话已过期并在设置页同步显示。
+  - **新增 Web 播放器未加密通道（`ct: 24`）与 192k OGG（`O600`）音质档位**：PC 端返回无权限或试听时自动穿透 Web `ct: 24` 未加密通道（补充 `O600` 与 `M500`/`C400` 等标准格式），并补全 PC 通道 `comm` 的 `qq`/`g_tk` 字段及默认无 `filename` 兜底。
+  - **透明回退提示**：单曲确实因登录态过期、VIP 权限受限或无可用音频直链而转播关联 MV 时，弹出清晰提示说明原因，避免静默变为 MV 造成困惑。
+
 ## 1.4.13 更新内容
 
 - **优化 QQ 音乐「音频优先、取不到再转 MV」逻辑**：
@@ -57,7 +64,7 @@ QQ 音乐 MV 改用 HTTPS 地址，优先选择 H.264 常规清晰度，关闭�
 
 ## 安装
 
-下载 [Hajimi 点歌台 1.4.13](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.13/Hajimi-1.4.13.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
+下载 [Hajimi 点歌台 1.4.14](https://github.com/FLYZM2020/koirose-hajimi/releases/download/v1.4.14/Hajimi-1.4.14.rosex)（历史版本可在 [Releases](https://github.com/FLYZM2020/koirose-hajimi/releases) 页面获取），在 KoiROSE 中打开「扩展 → 已安装 → 从文件安装」，选择下载的文件。
 
 本仓库独立维护。插件沿用原 ID `imw.media-station`，与原点歌台不能并存。若已安装相同或更高版本，客户端可能限制覆盖安装。卸载前请先备份收藏和设置。
 

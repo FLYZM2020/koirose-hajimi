@@ -423,6 +423,7 @@ void main() {
     expect(calls, ['GetVkey', 'CgiGetVkey']);
     expect(ch1Filenames, [
       'M800song_trial_bypass.mp3',
+      'O600song_trial_bypass.ogg',
       'M500song_trial_bypass.mp3',
       'C400song_trial_bypass.m4a',
       'C200song_trial_bypass.m4a',
@@ -701,5 +702,263 @@ void main() {
     expect(req.isVideo, false);
     expect(req.url, contains('M500real_media_mid_999.mp3?vkey=ok'));
     expect(mvCalls, 0);
+  });
+
+  test('通道 1 返回 104003 时，Web ct:24 通道拉取未加密 O600 OGG 音频成功且不回退 MV',
+      () async {
+    var mvCalls = 0;
+    int? capturedWebCt;
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('OggS\x00\x02validoggstream'.codeUnits),
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      if (payload['req_0']?['method'] == 'GetMvUrls') {
+        mvCalls++;
+        return NetResponse(status: 200, headers: const {}, text: '{}');
+      }
+      if (payload.containsKey('music.vkey.GetVkey')) {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'music.vkey.GetVkey': {
+              'code': 0,
+              'data': {
+                'midurlinfo': [
+                  {'filename': 'M800vip_ogg.mp3', 'result': 104003, 'purl': ''},
+                ],
+              },
+            },
+          }),
+        );
+      }
+      if (payload['req_0']?['method'] == 'CgiGetVkey' &&
+          payload['comm']?['ct'] == 24) {
+        capturedWebCt = payload['comm']['ct'] as int;
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'req_0': {
+              'code': 0,
+              'data': {
+                'sip': ['https://ws.stream.qqmusic.qq.com/'],
+                'midurlinfo': [
+                  {
+                    'filename': 'O600vip_ogg.ogg',
+                    'result': 0,
+                    'purl': 'O600vip_ogg.ogg?vkey=web_ok',
+                  },
+                ],
+              },
+            },
+          }),
+        );
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+    final storage = FakeStorageHost();
+    final ui = FakeUiHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: ui)..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      qualityProvider: () => '320',
+      includeLyricsProvider: () => false,
+    );
+    final req = await s.resolve(const MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: 'vip_ogg',
+      title: 'VIP OGG 曲目',
+      author: '歌手',
+      fee: 1,
+      extra: {'mediaMid': 'vip_ogg', 'mvVid': vid},
+    ));
+    expect(capturedWebCt, 24);
+    expect(req.isVideo, false);
+    expect(req.platform, MediaPlatform.qq);
+    expect(req.bitRate, 192);
+    expect(req.url, contains('O600vip_ogg.ogg?vkey=web_ok'));
+    expect(mvCalls, 0);
+  });
+
+  test('已登录凭据过期时自动 refreshKey 续期并重试取回音频；续期失败转 MV 时明确提示过期', () async {
+    var refreshSucceeds = true;
+    final net = FakeNetHost((method, url, headers, body, timeout) async {
+      if (method == 'GET') {
+        if (url.path.endsWith('.mp4')) {
+          return NetResponse(
+            status: 206,
+            headers: const {},
+            bytes: mvHeader(sound: true),
+          );
+        }
+        return NetResponse(
+          status: 206,
+          headers: const {},
+          bytes: Uint8List.fromList('ID3validmp3payload'.codeUnits),
+        );
+      }
+      final payload = jsonDecode(body as String) as Map;
+      if (payload['req_0']?['module'] == 'music.login.LoginServer') {
+        if (refreshSucceeds) {
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            text: jsonEncode({
+              'code': 0,
+              'req_0': {
+                'code': 0,
+                'data': {
+                  'musicid': 123456,
+                  'musickey': 'FRESH_VIP_KEY',
+                  'refresh_key': 'rk_2',
+                },
+              },
+            }),
+          );
+        }
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'req_0': {'code': 1000, 'data': {}},
+          }),
+        );
+      }
+      if (payload['req_0']?['method'] == 'GetMvUrls') {
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'req_0': {
+              'code': 0,
+              'data': {
+                vid: {
+                  'duration': 200,
+                  'mp4': [
+                    {
+                      'filetype': 30,
+                      'format': 264,
+                      'code': 0,
+                      'url': ['https://v19.stream.tencentmusic.com/mv_ok.mp4'],
+                    }
+                  ],
+                }
+              }
+            }
+          }),
+        );
+      }
+      final authst = '${payload['comm']?['authst'] ?? ''}';
+      if (payload.containsKey('music.vkey.GetVkey')) {
+        if (authst == 'FRESH_VIP_KEY') {
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            text: jsonEncode({
+              'code': 0,
+              'music.vkey.GetVkey': {
+                'code': 0,
+                'data': {
+                  'sip': ['https://ws.stream.qqmusic.qq.com/'],
+                  'midurlinfo': [
+                    {
+                      'filename': 'M800vip_refresh.mp3',
+                      'result': 0,
+                      'purl': 'M800vip_refresh.mp3?vkey=refreshed',
+                    }
+                  ],
+                },
+              },
+            }),
+          );
+        }
+        return NetResponse(
+          status: 200,
+          headers: const {},
+          text: jsonEncode({
+            'code': 0,
+            'music.vkey.GetVkey': {
+              'code': 0,
+              'data': {
+                'midurlinfo': [
+                  {
+                    'filename': 'M800vip_refresh.mp3',
+                    'result': 104003,
+                    'purl': '',
+                  }
+                ],
+              },
+            },
+          }),
+        );
+      }
+      return NetResponse(status: 200, headers: const {}, text: '{}');
+    });
+
+    final storage = FakeStorageHost();
+    await storage.set(
+      QqAuthStore.storageKey,
+      const QqSession(
+        musicId: '123456',
+        musicKey: 'EXPIRED_KEY',
+        refreshKey: 'rk_1',
+      ).toJson(),
+    );
+    final ui = FakeUiHost();
+    final auth = QqAuthStore(storage: storage, net: net, ui: ui)..load();
+    addTearDown(auth.dispose);
+    final s = QqMusicSource(
+      net: net,
+      storage: storage,
+      authStore: auth,
+      qualityProvider: () => '320',
+      includeLyricsProvider: () => false,
+    );
+    const vipSong = MediaItem(
+      source: MediaSourceId.qq,
+      kind: MediaItemKind.song,
+      mediaId: 'vip_refresh',
+      title: 'VIP 续期曲目',
+      author: '歌手',
+      fee: 1,
+      extra: {'mediaMid': 'vip_refresh', 'mvVid': vid},
+    );
+
+    // 1. 续期成功时直接取回音频，不转 MV
+    final req = await s.resolve(vipSong);
+    expect(req.isVideo, false);
+    expect(req.url, contains('vkey=refreshed'));
+    expect(auth.session!.musicKey, 'FRESH_VIP_KEY');
+    expect(ui.toasts, isEmpty);
+
+    // 2. 续期失败且回退到 MV 时，提示登录态已过期
+    refreshSucceeds = false;
+    await storage.set(
+      QqAuthStore.storageKey,
+      const QqSession(
+        musicId: '123456',
+        musicKey: 'DEAD_KEY',
+        refreshKey: 'rk_dead',
+      ).toJson(),
+    );
+    auth.load();
+    final mvReq = await s.resolve(vipSong);
+    expect(mvReq.isVideo, true);
+    expect(auth.sessionExpired, isTrue);
+    expect(ui.toasts, contains(contains('登录态已过期')));
   });
 }

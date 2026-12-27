@@ -62,6 +62,7 @@ class QqMusicSource implements MediaSource {
   static const List<_QqQualitySpec> _qualities = <_QqQualitySpec>[
     _QqQualitySpec(key: 'flac', prefix: 'F000', ext: 'flac', bitRate: 999),
     _QqQualitySpec(key: '320', prefix: 'M800', ext: 'mp3', bitRate: 320),
+    _QqQualitySpec(key: 'ogg192', prefix: 'O600', ext: 'ogg', bitRate: 192),
     _QqQualitySpec(key: '128', prefix: 'M500', ext: 'mp3', bitRate: 128),
     _QqQualitySpec(key: '96', prefix: 'C400', ext: 'm4a', bitRate: 96),
     _QqQualitySpec(key: '48', prefix: 'C200', ext: 'm4a', bitRate: 48),
@@ -1728,6 +1729,7 @@ class QqMusicSource implements MediaSource {
     bool stopped() => cancelled != null && cancelled();
     // 单曲始终优先尝试音频直链（不因列表里稀疏的 size_*==0 提前跳过），
     // 只有音频全部通道均取不到可用直链时，才回退到关联 MV。
+    String? audioFailureReason;
     if (!video) {
       var expired = false;
       var ready = false;
@@ -1752,7 +1754,8 @@ class QqMusicSource implements MediaSource {
           expired = true;
           throw const QqLinkUnavailable('3 秒内未获取到直链');
         });
-      } on QqLinkUnavailable {
+      } on QqLinkUnavailable catch (e) {
+        audioFailureReason = e.message;
         if (vid.isEmpty || stopped()) rethrow;
       }
     }
@@ -1768,11 +1771,27 @@ class QqMusicSource implements MediaSource {
       () => mvExpired || stopped(),
       linkBudget: linkBudget,
     );
-    if (linkBudget == null) return mv;
-    return mv.timeout(linkBudget, onTimeout: () {
-      mvExpired = true;
-      throw const QqLinkUnavailable('MV 直链获取超时');
-    });
+    final resolvedMv = linkBudget == null
+        ? await mv
+        : await mv.timeout(linkBudget, onTimeout: () {
+            mvExpired = true;
+            throw const QqLinkUnavailable('MV 直链获取超时');
+          });
+    if (!video) {
+      final reason = audioFailureReason ?? '';
+      if (authStore.sessionExpired) {
+        authStore.ui.toast('QQ 音乐登录态已过期，请重新登录（已暂用关联 MV 播放）');
+      } else if (linkBudget == null) {
+        if (reason.contains('VIP') ||
+            reason.contains('试听') ||
+            reason.contains('权限')) {
+          authStore.ui.toast('《${item.title}》音频受限或仅提供试听，已转播关联 MV');
+        } else {
+          authStore.ui.toast('《${item.title}》未获取到音频直链，已转播关联 MV');
+        }
+      }
+    }
+    return resolvedMv;
   }
 
   Future<MediaRequest> _resolveAudio(
@@ -1809,6 +1828,15 @@ class QqMusicSource implements MediaSource {
     String? resolvedUrl;
     _QqQualitySpec? resolvedSpec;
     var onlyTrial = false;
+    var authRestricted = false;
+
+    void markTrial() {
+      onlyTrial = true;
+    }
+
+    void markAuthRestricted() {
+      authRestricted = true;
+    }
 
     Future<bool> pickFromCandidates(List<_QqVkeyCandidate> candidates) async {
       _QqVkeyCandidate? inconclusiveFallback;
@@ -1838,41 +1866,101 @@ class QqMusicSource implements MediaSource {
       return false;
     }
 
-    // 通道 1：PC UrlGetVkey 单次批量查询完整音质链（标准单 mediaMid 文件名）
+    // 通道 1：PC UrlGetVkey（ct: 19）单次批量查询完整音质链（标准单 mediaMid 文件名）
     if (expired()) throw const QqLinkUnavailable('解析超时');
     final ch1Timeout = deadline != null
-        ? _remainingBudget(deadline, const Duration(milliseconds: 1500))
+        ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
         : const Duration(seconds: 6);
     final ch1Candidates = await _requestVkeyCandidatesChannel1(
       songMid: item.mediaId,
       mediaMid: resolvedMid,
       chain: chain,
       requestTimeout: ch1Timeout,
-      onTrial: () {
-        onlyTrial = true;
-      },
+      onTrial: markTrial,
+      onAuthDenied: markAuthRestricted,
     );
     var picked = false;
     if (ch1Candidates.isNotEmpty) {
       picked = await pickFromCandidates(ch1Candidates);
     }
 
-    // 通道 2：vkey.GetVkeyServer / CgiGetVkey（仅在通道 1 无可用直链或全部为试听/错误页时回退）
+    // 通道 2：Web 播放器未加密通道（ct: 24, vkey.GetVkeyServer / CgiGetVkey）
+    // 浏览器不支持加密 .mgg/.mflac，QQ 对 ct: 24 更容易下发未加密 O600/M500/C400 直链。
+    if (!picked && !expired()) {
+      final webTimeout = deadline != null
+          ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+          : const Duration(seconds: 6);
+      final webCandidates = await _requestVkeyCandidatesWebChannel(
+        songMid: item.mediaId,
+        mediaMid: resolvedMid,
+        chain: chain,
+        requestTimeout: webTimeout,
+        onTrial: markTrial,
+        onAuthDenied: markAuthRestricted,
+      );
+      if (webCandidates.isNotEmpty) {
+        picked = await pickFromCandidates(webCandidates);
+      }
+    }
+
+    // 通道 2b：移动端通用通道（ct: 11, vkey.GetVkeyServer / CgiGetVkey）
     if (!picked && !expired()) {
       final ch2Timeout = deadline != null
-          ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
+          ? _remainingBudget(deadline, const Duration(milliseconds: 900))
           : const Duration(seconds: 6);
       final ch2Candidates = await _requestVkeyCandidatesChannel2(
         songMid: item.mediaId,
         mediaMid: resolvedMid,
         chain: chain,
         requestTimeout: ch2Timeout,
-        onTrial: () {
-          onlyTrial = true;
-        },
+        onTrial: markTrial,
+        onAuthDenied: markAuthRestricted,
       );
       if (ch2Candidates.isNotEmpty) {
         picked = await pickFromCandidates(ch2Candidates);
+      }
+    }
+
+    // 通道 2.5：若已登录且持有 refreshKey，在遇到试听/权限受限时自动续期 musickey 并重试音频通道
+    if (!picked &&
+        !expired() &&
+        authStore.isLoggedIn &&
+        (_session?.refreshKey.isNotEmpty ?? false) &&
+        (onlyTrial || authRestricted || item.fee > 0)) {
+      final refreshTimeout = deadline != null
+          ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+          : const Duration(seconds: 5);
+      final refreshed =
+          await authStore.refreshSessionIfNeeded(timeout: refreshTimeout);
+      if (refreshed && !expired()) {
+        final retryCh1 = await _requestVkeyCandidatesChannel1(
+          songMid: item.mediaId,
+          mediaMid: resolvedMid,
+          chain: chain,
+          requestTimeout: deadline != null
+              ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+              : const Duration(seconds: 6),
+          onTrial: markTrial,
+          onAuthDenied: markAuthRestricted,
+        );
+        if (retryCh1.isNotEmpty) {
+          picked = await pickFromCandidates(retryCh1);
+        }
+        if (!picked && !expired()) {
+          final retryWeb = await _requestVkeyCandidatesWebChannel(
+            songMid: item.mediaId,
+            mediaMid: resolvedMid,
+            chain: chain,
+            requestTimeout: deadline != null
+                ? _remainingBudget(deadline, const Duration(milliseconds: 900))
+                : const Duration(seconds: 6),
+            onTrial: markTrial,
+            onAuthDenied: markAuthRestricted,
+          );
+          if (retryWeb.isNotEmpty) {
+            picked = await pickFromCandidates(retryWeb);
+          }
+        }
       }
     }
 
@@ -1892,36 +1980,50 @@ class QqMusicSource implements MediaSource {
             final retryChain =
                 _filterAvailableQualities(fullChain, detail.extra);
             final retryTimeout = deadline != null
-                ? _remainingBudget(deadline, const Duration(milliseconds: 1200))
+                ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
                 : const Duration(seconds: 6);
             final retryCandidates = await _requestVkeyCandidatesChannel1(
               songMid: item.mediaId,
               mediaMid: refreshedMid,
               chain: retryChain,
               requestTimeout: retryTimeout,
-              onTrial: () {
-                onlyTrial = true;
-              },
+              onTrial: markTrial,
+              onAuthDenied: markAuthRestricted,
             );
             if (retryCandidates.isNotEmpty) {
               picked = await pickFromCandidates(retryCandidates);
+            }
+            if (!picked && !expired()) {
+              final retryWeb = await _requestVkeyCandidatesWebChannel(
+                songMid: item.mediaId,
+                mediaMid: refreshedMid,
+                chain: retryChain,
+                requestTimeout: deadline != null
+                    ? _remainingBudget(
+                        deadline, const Duration(milliseconds: 900))
+                    : const Duration(seconds: 6),
+                onTrial: markTrial,
+                onAuthDenied: markAuthRestricted,
+              );
+              if (retryWeb.isNotEmpty) {
+                picked = await pickFromCandidates(retryWeb);
+              }
             }
           }
         }
       } catch (_) {}
     }
 
-    // 通道 4：不指定 filename，交由 QQ 服务端自动选择该曲目默认可播音频格式兜底
+    // 通道 4：不指定 filename，交由 Web ct: 24 服务端自动选择该曲目默认可播未加密音频格式兜底
     if (!picked && !expired()) {
       final defaultTimeout = deadline != null
-          ? _remainingBudget(deadline, const Duration(milliseconds: 1000))
+          ? _remainingBudget(deadline, const Duration(milliseconds: 800))
           : const Duration(seconds: 5);
       final defaultCandidates = await _requestVkeyDefaultAudio(
         songMid: item.mediaId,
         requestTimeout: defaultTimeout,
-        onTrial: () {
-          onlyTrial = true;
-        },
+        onTrial: markTrial,
+        onAuthDenied: markAuthRestricted,
       );
       if (defaultCandidates.isNotEmpty) {
         picked = await pickFromCandidates(defaultCandidates);
@@ -1930,7 +2032,12 @@ class QqMusicSource implements MediaSource {
 
     if (resolvedUrl == null || resolvedSpec == null) {
       if (expired()) throw const QqLinkUnavailable('解析超时');
-      final hint = onlyTrial || (item.fee > 0 && !authStore.isLoggedIn)
+      if (authStore.sessionExpired) {
+        throw const QqLinkUnavailable('QQ 音乐登录态已过期，请重新登录账号');
+      }
+      final hint = onlyTrial ||
+              authRestricted ||
+              (item.fee > 0 && !authStore.isLoggedIn)
           ? '该 QQ 音乐曲目需要 VIP 权限（当前仅返回试听片段或无权限），请确认已登录有效会员账号'
           : '未获取到该 QQ 音乐曲目的可播放直链';
       throw QqLinkUnavailable(hint);
@@ -1972,6 +2079,7 @@ class QqMusicSource implements MediaSource {
     required List<_QqQualitySpec> chain,
     Duration requestTimeout = const Duration(seconds: 6),
     void Function()? onTrial,
+    void Function()? onAuthDenied,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
@@ -2013,6 +2121,62 @@ class QqMusicSource implements MediaSource {
         chain: chain,
         filenames: filenames,
         onTrial: onTrial,
+        onAuthDenied: onAuthDenied,
+      );
+    } catch (_) {
+      return const <_QqVkeyCandidate>[];
+    }
+  }
+
+  /// Web 播放器未加密通道（`ct: 24`）：浏览器无法解码 `.mgg`/`.mflac`，QQ 更容易下发未加密直链。
+  Future<List<_QqVkeyCandidate>> _requestVkeyCandidatesWebChannel({
+    required String songMid,
+    required String mediaMid,
+    required List<_QqQualitySpec> chain,
+    Duration requestTimeout = const Duration(seconds: 6),
+    void Function()? onTrial,
+    void Function()? onAuthDenied,
+  }) async {
+    final s = _session;
+    final uin = s != null && s.isValid ? s.musicId : '0';
+    final filenames = <String>[];
+    final songmids = <String>[];
+    final songtypes = <int>[];
+    for (var i = 0; i < chain.length; i++) {
+      filenames.add(chain[i].buildSingleFilename(mediaMid));
+      songmids.add(songMid);
+      songtypes.add(0);
+    }
+    try {
+      final payload = <String, Object?>{
+        'comm': _webComm(s),
+        'req_0': <String, Object?>{
+          'module': 'vkey.GetVkeyServer',
+          'method': 'CgiGetVkey',
+          'param': <String, Object?>{
+            'guid': _guid,
+            'songmid': songmids,
+            'songtype': songtypes,
+            'uin': uin,
+            'loginflag': 1,
+            'platform': '20',
+            'filename': filenames,
+          },
+        },
+      };
+      final resp = await net.post(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        headers: _genericHeaders(s),
+        body: jsonEncode(payload),
+        timeout: requestTimeout,
+      );
+      return _extractVkeyCandidates(
+        _tryDecodeMap(resp.text),
+        'req_0',
+        chain: chain,
+        filenames: filenames,
+        onTrial: onTrial,
+        onAuthDenied: onAuthDenied,
       );
     } catch (_) {
       return const <_QqVkeyCandidate>[];
@@ -2025,6 +2189,7 @@ class QqMusicSource implements MediaSource {
     required List<_QqQualitySpec> chain,
     Duration requestTimeout = const Duration(seconds: 6),
     void Function()? onTrial,
+    void Function()? onAuthDenied,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
@@ -2065,23 +2230,25 @@ class QqMusicSource implements MediaSource {
         chain: chain,
         filenames: filenames,
         onTrial: onTrial,
+        onAuthDenied: onAuthDenied,
       );
     } catch (_) {
       return const <_QqVkeyCandidate>[];
     }
   }
 
-  /// 不指定 `filename`，由 QQ 服务端自动返回该曲目默认可播音频格式（兜底特殊编码或稀疏元数据曲目）。
+  /// 不指定 `filename`，由 Web `ct: 24` 服务端自动返回该曲目默认可播未加密音频格式（兜底特殊编码或稀疏元数据曲目）。
   Future<List<_QqVkeyCandidate>> _requestVkeyDefaultAudio({
     required String songMid,
     Duration requestTimeout = const Duration(seconds: 5),
     void Function()? onTrial,
+    void Function()? onAuthDenied,
   }) async {
     final s = _session;
     final uin = s != null && s.isValid ? s.musicId : '0';
     try {
       final payload = <String, Object?>{
-        'comm': _genericComm(s),
+        'comm': _webComm(s),
         'req_0': <String, Object?>{
           'module': 'vkey.GetVkeyServer',
           'method': 'CgiGetVkey',
@@ -2107,6 +2274,7 @@ class QqMusicSource implements MediaSource {
         chain: _qualities,
         filenames: const <String>[],
         onTrial: onTrial,
+        onAuthDenied: onAuthDenied,
       );
     } catch (_) {
       return const <_QqVkeyCandidate>[];
@@ -2188,10 +2356,34 @@ class QqMusicSource implements MediaSource {
     };
     if (session != null && session.isValid) {
       map['uin'] = session.musicId;
+      map['qq'] = session.musicId;
       map['authst'] = session.musicKey;
       map['tmeLoginType'] = session.loginType;
+      map['g_tk'] = QqAuthStore.hash33(session.musicKey, seed: 5381);
     } else {
       map['uin'] = '0';
+      map['qq'] = '0';
+    }
+    return map;
+  }
+
+  Map<String, Object?> _webComm(QqSession? session) {
+    final loggedIn = session != null && session.isValid;
+    final map = <String, Object?>{
+      'ct': 24,
+      'cv': 0,
+      'format': 'json',
+      'inCharset': 'utf-8',
+      'outCharset': 'utf-8',
+      'platform': 'yqq.json',
+      'needNewCode': 0,
+      'guid': _guid,
+      'uin': loggedIn ? session.musicId : '0',
+      'g_tk': loggedIn ? QqAuthStore.hash33(session.musicKey, seed: 5381) : 5381,
+    };
+    if (loggedIn) {
+      map['authst'] = session.musicKey;
+      map['tmeLoginType'] = session.loginType;
     }
     return map;
   }
@@ -2242,15 +2434,17 @@ class QqMusicSource implements MediaSource {
   ) {
     final hasSizeInfo = extra.containsKey('sizeFlac') ||
         extra.containsKey('size320') ||
+        extra.containsKey('size192Ogg') ||
         extra.containsKey('size128') ||
         extra.containsKey('size96');
     if (!hasSizeInfo) return chain;
     final sFlac = _toInt(extra['sizeFlac']);
     final s320 = _toInt(extra['size320']);
+    final s192Ogg = _toInt(extra['size192Ogg']);
     final s128 = _toInt(extra['size128']);
     final s96 = _toInt(extra['size96']);
     // 列表接口有时会返回全 0 的稀疏文件大小信息，此时绝不能裁掉常规音质，直接尝试完整链。
-    if (sFlac <= 0 && s320 <= 0 && s128 <= 0 && s96 <= 0) {
+    if (sFlac <= 0 && s320 <= 0 && s192Ogg <= 0 && s128 <= 0 && s96 <= 0) {
       return chain;
     }
     final filtered = <_QqQualitySpec>[];
@@ -2258,6 +2452,9 @@ class QqMusicSource implements MediaSource {
       final q = chain[i];
       if (q.key == 'flac' && sFlac <= 0) continue;
       if (q.key == '320' && s320 <= 0) continue;
+      if (q.key == 'ogg192' && extra.containsKey('size192Ogg') && s192Ogg <= 0) {
+        continue;
+      }
       if (q.key == '128' && s128 <= 0) continue;
       if (q.key == '96' && extra.containsKey('size96') && s96 <= 0) continue;
       filtered.add(q);
@@ -2334,12 +2531,16 @@ class QqMusicSource implements MediaSource {
     required List<_QqQualitySpec> chain,
     required List<String> filenames,
     void Function()? onTrial,
+    void Function()? onAuthDenied,
   }) {
     final block = _asMap(root?[key]);
+    final rootCode = _toInt(root?['code']);
+    final blockCode = _toInt(block?['code']);
+    if (rootCode == 1000 || blockCode == 1000) {
+      if (onAuthDenied != null) onAuthDenied();
+    }
     final data = _asMap(block?['data']);
-    if (data == null ||
-        _toInt(block?['code']) != 0 ||
-        _toInt(root?['code']) != 0) {
+    if (data == null || blockCode != 0 || rootCode != 0) {
       return const <_QqVkeyCandidate>[];
     }
     final midurlinfo = data['midurlinfo'];
@@ -2349,10 +2550,18 @@ class QqMusicSource implements MediaSource {
     final base = _resolveSipBase(data['sip']);
     final bySpec = <String, _QqVkeyCandidate>{};
     var sawTrial = false;
+    var sawAuthDenied = false;
 
     for (var i = 0; i < midurlinfo.length; i++) {
       final entry = _asMap(midurlinfo[i]);
-      if (entry == null || _toInt(entry['result']) != 0) continue;
+      if (entry == null) continue;
+      final res = _toInt(entry['result']);
+      if (res != 0) {
+        if (res == 104003 || res == 1000 || res == 1004) {
+          sawAuthDenied = true;
+        }
+        continue;
+      }
       final purl = (entry['purl'] ?? '').toString().trim();
       if (purl.isEmpty) continue;
 
@@ -2393,8 +2602,9 @@ class QqMusicSource implements MediaSource {
       }
     }
 
-    if (bySpec.isEmpty && sawTrial && onTrial != null) {
-      onTrial();
+    if (bySpec.isEmpty) {
+      if (sawTrial && onTrial != null) onTrial();
+      if (sawAuthDenied && onAuthDenied != null) onAuthDenied();
     }
     final ordered = <_QqVkeyCandidate>[];
     for (var i = 0; i < chain.length; i++) {
@@ -2490,6 +2700,7 @@ class QqMusicSource implements MediaSource {
         'songId': songId,
         if (fileMap != null) 'sizeFlac': _toInt(fileMap['size_flac']),
         if (fileMap != null) 'size320': _toInt(fileMap['size_320mp3']),
+        if (fileMap != null) 'size192Ogg': _toInt(fileMap['size_192ogg']),
         if (fileMap != null) 'size128': _toInt(fileMap['size_128mp3']),
         if (fileMap != null) 'size96': _toInt(fileMap['size_96aac']),
         if (hasLegacySizes) 'sizeFlac': _toInt(raw['sizeflac']),

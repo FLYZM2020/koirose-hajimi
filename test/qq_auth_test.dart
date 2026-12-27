@@ -177,5 +177,74 @@ void main() {
         ),
       );
     });
+
+    test('refreshSessionIfNeeded 支持 refreshKey 续期、冷却去重与失效标记', () async {
+      var loginCalls = 0;
+      var failNext = false;
+      final net = FakeNetHost((method, url, headers, body, timeout) async {
+        final payload = jsonDecode(body as String) as Map;
+        if (payload['req_0']?['module'] == 'music.login.LoginServer' &&
+            payload['req_0']?['method'] == 'Login') {
+          loginCalls++;
+          if (failNext) {
+            return NetResponse(
+              status: 200,
+              headers: const {},
+              text: jsonEncode({
+                'code': 0,
+                'req_0': {'code': 1000, 'data': {'errMsg': 'expired'}},
+              }),
+            );
+          }
+          expect(payload['req_0']['param']['refresh_key'], 'rk_old');
+          return NetResponse(
+            status: 200,
+            headers: const {},
+            text: jsonEncode({
+              'code': 0,
+              'req_0': {
+                'code': 0,
+                'data': {
+                  'musicid': 123456,
+                  'musickey': 'Q_H_L_new_key',
+                  'refresh_key': 'rk_new',
+                  'encryptUin': 'owv57wE5oivq',
+                  'nick': '续期昵称',
+                },
+              },
+            }),
+          );
+        }
+        return NetResponse(status: 200, headers: const {}, text: '{}');
+      });
+      final storage = FakeStorageHost();
+      await storage.set(
+        QqAuthStore.storageKey,
+        const QqSession(
+          musicId: '123456',
+          musicKey: 'Q_H_L_old_key',
+          refreshKey: 'rk_old',
+        ).toJson(),
+      );
+      final auth = QqAuthStore(storage: storage, net: net, ui: FakeUiHost())
+        ..load();
+      addTearDown(auth.dispose);
+
+      // 1. 续期成功并持久化最新凭据
+      expect(await auth.refreshSessionIfNeeded(), isTrue);
+      expect(auth.sessionExpired, isFalse);
+      expect(auth.session!.musicKey, 'Q_H_L_new_key');
+      expect(auth.session!.refreshKey, 'rk_new');
+      expect(auth.session!.encryptUin, 'owv57wE5oivq');
+      expect(loginCalls, 1);
+
+      // 2. 服务端明确返回失效码时标记 sessionExpired，且 5 分钟冷却内不重复请求
+      failNext = true;
+      expect(await auth.refreshSessionIfNeeded(), isFalse);
+      expect(auth.sessionExpired, isTrue);
+      expect(loginCalls, 2);
+      expect(await auth.refreshSessionIfNeeded(), isFalse);
+      expect(loginCalls, 2);
+    });
   });
 }
